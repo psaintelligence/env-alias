@@ -52,6 +52,7 @@ nav = [
       "project.md",
     ] },
   ] },
+  { "PyPI" = "https://pypi.org/project/env-alias/" },
   { "GitHub" = "https://github.com/psaintelligence" },
   { "PSA Intelligence" = "https://www.psaintelligence.com" },
 ]
