@@ -1,4 +1,4 @@
-# Env Alias
+# PSA Intelligence Env Alias
 
 [![PyPi](https://img.shields.io/pypi/v/env-alias.svg)](https://pypi.org/project/env-alias/)
 [![Python Versions](https://img.shields.io/pypi/pyversions/env-alias.svg)](https://github.com/psaintelligence/env-alias/)
