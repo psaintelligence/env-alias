@@ -74,7 +74,7 @@ src/env_alias/
 tests/
     test_*.py                # pytest; most build a temp YAML file and assert on capsys
     manual/*.yml             # hand-run example definition files
-docs/                        # mkdocs site, separate uv project with its own pyproject/lock
+docs/                        # zensical site, separate uv project with its own pyproject/lock
 ```
 
 Control flow: `main.entrypoint` → `EnvAliasGenerator.generate()` → `EnvAliasDefinitions.load_definitions()`
@@ -142,7 +142,7 @@ Consequences to be aware of:
   use it before any release.
 - `basedpyright` still has several `report* = "none"` overrides, so treat typecheck pass as a signal,
   not a guarantee of clean types.
-- Version `0.10.2` lives only in `src/env_alias/__init__.py`, read dynamically by `pyproject.toml`;
-  the release tag must match it (`v0.10.2`).
+- Version `0.10.3` lives only in `src/env_alias/__init__.py`, read dynamically by `pyproject.toml`;
+  the release tag must match it (`v0.10.3`).
 - Dev dependencies live in `[dependency-groups] dev` (PEP 735), not `[project.optional-dependencies]`;
   the `env-alias[dev]` extra no longer exists and Makefile targets use `--group dev`.

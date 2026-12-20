@@ -11,10 +11,20 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: project-tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  UV_PROJECT_ENVIRONMENT: /home/runner/.local/venvs/env-alias
+  UV_CACHE_DIR: /tmp/.uv-cache-env-alias
+  UV_LINK_MODE: copy
+
 jobs:
   project-tests:
     name: "test (Python ${{ matrix.python-version }})"
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -39,16 +49,16 @@ jobs:
           cache-dependency-glob: uv.lock
 
       - name: Sync dependencies
-        run: make setup
+        run: uv sync --locked --group dev
 
-      - name: Lint
+      - name: Lint and format check
         run: make lint
 
       - name: Typecheck
         run: make typecheck
 
       - name: Test
-        run: make test-all
+        run: make test
 
       - name: Build wheel and sdist
         run: make build

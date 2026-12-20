@@ -1,0 +1,15 @@
+release-date = "2026-12-20"
+
+# env-alias 0.10.3 — security/correctness audit fixes, Zensical docs migration, CI hardening
+
+[[entries]]
+id = "e7a1c3b5-9d2f-4e6a-8c1b-3f5a7d9e103a"
+type = "fix"
+description = "Fixed `ENVALIAS_DEBUG=true` initialization, eliminated raw secret logging in `build_export()` and remote URLs, added longest-first secret redaction, restored `os.environ` in `generate()`, tightened `SOURCE_STRATEGIES` ordering and post-`env:` validation, added `--` option terminators and subprocess timeouts, fixed presigned URL content-type sniffing and `HTTPException` handling, verified/atomically rewrote existing vault password files, fixed `sha256_shaker()` salt propagation, and stopped double-logging `EnvAliasException` in structured selectors."
+author = "ndejong@psaintelligence.com"
+
+[[entries]]
+id = "f8b2d4c6-1e3a-4f7b-9d2c-4a6b8e0f103b"
+type = "chore"
+description = "Tightened `basedpyright` checks, added `ruff format --check` to `make lint`, refreshed `uv.lock` (0 OSV vulnerabilities), hardened CI workflows, and migrated documentation from MkDocs-Material to Zensical using shared `docs-zensical*.yml` v1.1.0 reusable workflows."
+author = "ndejong@psaintelligence.com"

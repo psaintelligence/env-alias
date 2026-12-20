@@ -6,7 +6,9 @@ test in this file would have caught either P0-8 (--debug crash) or P1-6
 (--generator no-file crash) before they shipped.
 """
 
+import os
 import subprocess
+import sys
 from pathlib import Path
 
 
@@ -66,6 +68,37 @@ def test_debug_alias_mode_no_crash(tmp_path: Path, config_file):
     assert result.returncode == 0, f"exit {result.returncode}\nstderr={result.stderr!r}"
     assert "Traceback" not in result.stderr
     assert "alias" in result.stdout.lower()
+
+
+def test_envalias_debug_env_var_enables_debug_logging(tmp_path: Path, config_file):
+    """ENVALIAS_DEBUG=true must enable DEBUG logging without --debug (exceptions.py must not lock INFO)."""
+    config = config_file("    DBG_ENV_VAR:\n        value: hello\n")
+    env = {**os.environ, "ENVALIAS_DEBUG": "true"}
+    result = subprocess.run(
+        [_env_alias_bin(), "--generator", str(config)],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert result.returncode == 0, f"exit {result.returncode}\nstderr={result.stderr!r}"
+    assert 'export "DBG_ENV_VAR"' in result.stdout
+    assert "DEBUG" in result.stderr
+    assert "DEBUG" not in result.stdout
+
+    # Importing env_alias.exceptions before env_alias.main must still preserve DEBUG level.
+    probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import logging, env_alias.exceptions, env_alias.main; "
+            "assert env_alias.main.logger.isEnabledFor(logging.DEBUG), env_alias.main.logger.level; "
+            "assert all(h.level <= logging.DEBUG for h in env_alias.main.logger.handlers)",
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert probe.returncode == 0, probe.stderr
 
 
 # --- version flag ----------------------------------------------------------

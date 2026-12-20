@@ -66,6 +66,8 @@ class EnvAliasSelector:
 
         try:
             return EnvAliasSelector.__data_select(data, selector_paths)
+        except EnvAliasException:
+            raise
         except Exception as e:
             raise EnvAliasException("Unable to find data at supplied path in JSON content.", detail=e) from e
 
@@ -83,6 +85,8 @@ class EnvAliasSelector:
 
         try:
             return EnvAliasSelector.__data_select(data, selector_paths)
+        except EnvAliasException:
+            raise
         except Exception as e:
             raise EnvAliasException("Unable to find data at supplied path in YAML content.", detail=e) from e
 
@@ -100,6 +104,8 @@ class EnvAliasSelector:
 
         try:
             return EnvAliasSelector.__data_select(data, selector_paths)
+        except EnvAliasException:
+            raise
         except Exception as e:
             raise EnvAliasException("Unable to find data at supplied path in TOML content.", detail=e) from e
 

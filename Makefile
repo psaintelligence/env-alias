@@ -28,7 +28,7 @@ help:
 	@echo "  make coverage      - Run tests with coverage report (htmlcov/)"
 	@echo ""
 	@echo "Code Quality:"
-	@echo "  make lint          - Run linting checks (ruff)"
+	@echo "  make lint          - Run linting and format checks (ruff)"
 	@echo "  make format        - Format code (ruff)"
 	@echo "  make lint-fix      - Auto-fix linting and formatting issues"
 	@echo "  make typecheck     - Run type checking (basedpyright)"
@@ -90,9 +90,10 @@ coverage:
 # Code Quality
 # =============================================================================
 
-# Run linting checks
+# Run linting and format checks
 lint:
 	$(UV) run --group dev ruff check src tests
+	$(UV) run --group dev ruff format --check src tests
 
 # Format code
 format:
@@ -171,8 +172,8 @@ docs-sync:
 
 # Build documentation site
 docs-build:
-	cd docs && $(DOCS_UV) run mkdocs build --strict
+	cd docs && $(DOCS_UV) run zensical build --clean --strict
 
 # Serve documentation locally
 docs-serve:
-	cd docs && $(DOCS_UV) run mkdocs serve
+	cd docs && $(DOCS_UV) run zensical serve

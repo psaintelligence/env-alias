@@ -8,6 +8,12 @@ from .constants import ParserType, ValueTo
 _EXCEPTION_END = "in an env-alias definition."
 _PARSER_CHOICES = ", ".join(p.value for p in ParserType)
 
+
+def _is_non_file_source(source: str) -> bool:
+    """Return True when *source* denotes an interactive prompt or HTTP(S) URL rather than a local file."""
+    return source in ("<stdin>", "<getpass>") or source.lower().startswith(("http://", "https://"))
+
+
 # Matches escaped braces ('{{', '}}'), valid variable placeholders ('{NAME}'),
 # or any malformed brace sequence ('{...}', stray '{' or '}').
 TEMPLATE_TOKEN_RE = re.compile(r"(\{\{|\}\}|\{([A-Za-z_][A-Za-z0-9_-]*)\}|\{[^}]*\}|\{|\})")
@@ -79,10 +85,17 @@ class EnvAliasDefinition(BaseModel):
             extract_template_placeholders(v)
         return v
 
-    @field_validator("parser", "value_to")
+    @field_validator("parser")
     @classmethod
-    def lowercase(cls, v: str | None) -> str | None:
+    def lowercase_parser(cls, v: str | None) -> str | None:
         if v and not v.startswith("env:"):
+            return v.lower()
+        return v
+
+    @field_validator("value_to")
+    @classmethod
+    def lowercase_value_to(cls, v: str | None) -> str | None:
+        if v:
             return v.lower()
         return v
 
@@ -117,8 +130,7 @@ class EnvAliasDefinition(BaseModel):
             raise ValueError(f"Invalid 'value_to' value, must be '<stderr>' only {_EXCEPTION_END}")
         return v
 
-    @model_validator(mode="after")
-    def check_cross_field_constraints(self) -> "EnvAliasDefinition":
+    def validate_cross_field_constraints(self) -> None:
         if self.exec_ and self.source:
             raise ValueError(f"Cannot use 'exec' and 'source' {_EXCEPTION_END}")
         if self.exec_ and self.value is not None:
@@ -135,14 +147,14 @@ class EnvAliasDefinition(BaseModel):
             and not self.ansible_vault_password_file
         ):
             raise ValueError(f"Must have one 'source', 'exec', 'value' or 'template' {_EXCEPTION_END}")
-        if self.keepass_password and self.ansible_vault_password:
+        if self.keepass_password is not None and self.ansible_vault_password is not None:
             raise ValueError(f"Cannot use both 'keepass_password' and 'ansible_vault_password' {_EXCEPTION_END}")
         if self.ansible_vault_password_file and (
             self.exec_
             or self.source
             or self.value is not None
             or self.template is not None
-            or self.keepass_password
+            or self.keepass_password is not None
             or self.sops
         ):
             raise ValueError(
@@ -153,14 +165,32 @@ class EnvAliasDefinition(BaseModel):
         if self.sops:
             if not self.source:
                 raise ValueError(f"Must use 'sops' with 'source' {_EXCEPTION_END}")
-            if self.keepass_password or self.ansible_vault_password:
+            if self.keepass_password is not None or self.ansible_vault_password is not None:
                 raise ValueError(
                     f"Cannot combine 'sops' with 'keepass_password' or 'ansible_vault_password' {_EXCEPTION_END}"
                 )
-            if self.source in ("<stdin>", "<getpass>") or self.source.lower().startswith(("http://", "https://")):
+            if _is_non_file_source(self.source):
                 raise ValueError(f"Cannot use 'sops' with non-file source {self.source!r} {_EXCEPTION_END}")
-        if self.template is not None and (self.keepass_password or self.ansible_vault_password):
+        if self.template is not None and (self.keepass_password is not None or self.ansible_vault_password is not None):
             raise ValueError(
                 f"Cannot combine 'template' with 'keepass_password' or 'ansible_vault_password' {_EXCEPTION_END}"
             )
+        if self.keepass_password is not None:
+            if not self.source:
+                raise ValueError(f"Must use 'keepass_password' with 'source' {_EXCEPTION_END}")
+            if _is_non_file_source(self.source):
+                raise ValueError(f"Cannot use 'keepass_password' with non-file source {self.source!r} {_EXCEPTION_END}")
+        if self.ansible_vault_password is not None and not self.ansible_vault_password_file:
+            if not self.source:
+                raise ValueError(
+                    f"Must use 'ansible_vault_password' with 'source' or 'ansible_vault_password_file' {_EXCEPTION_END}"
+                )
+            if _is_non_file_source(self.source):
+                raise ValueError(
+                    f"Cannot use 'ansible_vault_password' with non-file source {self.source!r} {_EXCEPTION_END}"
+                )
+
+    @model_validator(mode="after")
+    def check_cross_field_constraints(self) -> "EnvAliasDefinition":
+        self.validate_cross_field_constraints()
         return self

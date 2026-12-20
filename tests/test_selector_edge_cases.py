@@ -1,6 +1,8 @@
+import logging
 import os
 
 import pytest
+from pydantic import ValidationError
 
 from env_alias.exceptions import EnvAliasException
 from env_alias.lib.generator import EnvAliasGenerator
@@ -80,3 +82,30 @@ def test_selector_numeric_dict_keys():
 
     yaml_content = "1: one\n"
     assert EnvAliasSelector.yaml_content(yaml_content, "1") == "one"
+
+
+def test_non_scalar_selection_not_double_logged(caplog):
+    """Non-scalar selection in JSON/YAML/TOML must re-raise EnvAliasException once without masking."""
+    cases = [
+        (EnvAliasSelector.json_content, '{"a": {"b": 1}}', "a"),
+        (EnvAliasSelector.yaml_content, "a:\n  b: 1\n", "a"),
+        (EnvAliasSelector.toml_content, '[a]\nb = "c"\n', "a"),
+    ]
+    for fn, payload, selector in cases:
+        caplog.clear()
+        with (
+            caplog.at_level(logging.ERROR, logger="env-alias"),
+            pytest.raises(EnvAliasException, match="only scalars are supported") as exc_info,
+        ):
+            fn(payload, selector)
+        assert "Unable to find data" not in str(exc_info.value)
+        error_records = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert len(error_records) == 1
+
+
+def test_value_to_lowercasing_and_no_env_prefix():
+    """value_to normalizes case to <stderr> and rejects env: references."""
+    d = EnvAliasDefinition(name="X", value="hi", value_to="<STDERR>")  # pyright: ignore[reportCallIssue]
+    assert d.value_to == "<stderr>"
+    with pytest.raises(ValidationError):
+        EnvAliasDefinition(name="X", value="hi", value_to="env:MY_TARGET")  # pyright: ignore[reportCallIssue]

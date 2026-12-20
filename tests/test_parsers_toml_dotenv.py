@@ -51,7 +51,7 @@ class TestTomlParser:
             EnvAliasSelector.toml_content("not = [valid toml", "not")
         with pytest.raises(EnvAliasException, match="Unable to find data"):
             EnvAliasSelector.toml_content('[a]\nb = "c"\n', "a.missing")
-        with pytest.raises(EnvAliasException, match="Unable to find data"):
+        with pytest.raises(EnvAliasException, match="only scalars are supported"):
             EnvAliasSelector.toml_content('[a]\nb = "c"\n', "a")
 
 

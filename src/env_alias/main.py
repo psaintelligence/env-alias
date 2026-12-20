@@ -162,7 +162,7 @@ def entrypoint() -> None:
 
             rc = EnvAliasGenerator(config_file=[Path(f) for f in args.args], shell=shell).run(run_command)
             if rc != 0:
-                exit(rc)
+                sys.exit(rc)
             return
 
         if args.check:
@@ -176,7 +176,7 @@ def entrypoint() -> None:
                 return
             ok = EnvAliasGenerator(config_file=files).check()
             if not ok:
-                exit(1)
+                sys.exit(1)
             return
 
         if args.list_defs:
@@ -286,14 +286,14 @@ def entrypoint() -> None:
 
     except EnvAliasException:
         print("Exiting", file=sys.stderr)
-        exit(1)
+        sys.exit(1)
     except KeyboardInterrupt:
         print("Exiting", file=sys.stderr)
-        exit(130)
+        sys.exit(130)
     except SystemExit as e:
         if e.code == 0:
             return
-        exit(e.code)
+        sys.exit(e.code)
 
 
 def usage_help(exit_code: int | None = None) -> None:
@@ -312,4 +312,4 @@ def usage_help(exit_code: int | None = None) -> None:
     print("Docs: https://psaintelligence.github.io/env-alias/", file=sys.stderr)
     print(file=sys.stderr)
     if exit_code is not None:
-        exit(exit_code)
+        sys.exit(exit_code)

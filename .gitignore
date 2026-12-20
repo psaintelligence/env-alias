@@ -16,4 +16,5 @@ build/
 dist/
 
 docs/site/
+docs/.cache/
 docs/.venv/

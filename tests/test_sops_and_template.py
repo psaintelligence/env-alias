@@ -84,7 +84,7 @@ class TestSopsSource:
         ):
             EnvAliasSource.sops(hostile)
 
-        assert captured == [["/usr/bin/sops", "--decrypt", str(hostile)]]
+        assert captured == [["/usr/bin/sops", "--decrypt", "--", str(hostile)]]
         assert not pwn.exists()
 
     def test_sops_error_paths_and_redaction(self, tmp_path: Path):

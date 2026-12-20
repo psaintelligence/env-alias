@@ -7,7 +7,11 @@ import threading
 from pathlib import Path
 
 import pytest
-import yaml
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
+    import tomli as tomllib  # type: ignore[no-redef]
 
 # ansible-vault writes scratch dirs under ~/.ansible — keep that out of $HOME
 # (and out of read-only sandboxes) by pointing DEFAULT_LOCAL_TMP at /tmp.
@@ -61,20 +65,8 @@ def http_file_server(tmp_path: Path):
 
 
 @pytest.fixture(scope="session")
-def mkdocs_nav() -> list[str]:
-    """Return Markdown paths referenced by the MkDocs navigation only."""
-
-    class MkDocsLoader(yaml.SafeLoader):
-        pass
-
-    def construct_unknown(loader, _tag_suffix, node):
-        if isinstance(node, yaml.ScalarNode):
-            return loader.construct_scalar(node)
-        if isinstance(node, yaml.SequenceNode):
-            return loader.construct_sequence(node)
-        return loader.construct_mapping(node)
-
-    MkDocsLoader.add_multi_constructor("", construct_unknown)
+def zensical_nav() -> list[str]:
+    """Return Markdown paths referenced by the Zensical navigation only."""
 
     def collect_paths(node: object) -> list[str]:
         if isinstance(node, str):
@@ -85,9 +77,9 @@ def mkdocs_nav() -> list[str]:
             return [path for entry in node.values() for path in collect_paths(entry)]
         return []
 
-    mkdocs_path = Path(__file__).resolve().parent.parent / "docs" / "mkdocs.yml"
-    config = yaml.load(mkdocs_path.read_text(), Loader=MkDocsLoader)
-    return collect_paths(config["nav"])
+    config_path = Path(__file__).resolve().parent.parent / "docs" / "zensical.toml"
+    config = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    return collect_paths(config["project"]["nav"])
 
 
 @pytest.fixture(autouse=True)

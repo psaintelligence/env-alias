@@ -2,6 +2,7 @@ import base64
 import contextlib
 import getpass
 import hashlib
+import http.client
 import os
 import re
 import secrets
@@ -31,19 +32,32 @@ logger = logger_get(name=LOGGER_NAME, loglevel=LOGGER_LEVEL)
 _SALT_SHAKE = "env-alias-sha256-salt"  # NB: not required to be secret
 _REMOTE_TIMEOUT_SECONDS = 30
 _REMOTE_MAX_RESPONSE_BYTES = 10 * 1024 * 1024  # 10 MB limit
+_SUBPROCESS_TIMEOUT_SECONDS: float = 60.0
 
 # Secrets registry: populated by the generator so source strategies can redact
 # sensitive material in debug/error output.
 _secrets_to_redact: dict[str, str] = {}
 
 
-def _redact(text: str) -> str:
-    """Replace known secret values in *text* with <redacted>."""
+def _redact(text: str, secrets_map: dict[str, str] | None = None) -> str:
+    """Replace known secret values in *text* with <redacted>, longest-first."""
+    mapping = _secrets_to_redact if secrets_map is None else secrets_map
     redacted = text
-    for value in _secrets_to_redact.values():
-        if value and len(value) > 2:
-            redacted = redacted.replace(value, "<redacted>")
+    for value in sorted((v for v in mapping.values() if v and len(v) > 2), key=len, reverse=True):
+        redacted = redacted.replace(value, "<redacted>")
     return redacted
+
+
+def _terminate_timed_out_proc(proc: subprocess.Popen[bytes]) -> None:
+    """Kill and reap a timed-out subprocess without blocking on inherited pipes."""
+    with contextlib.suppress(OSError):
+        proc.kill()
+    for stream in (proc.stdin, proc.stdout, proc.stderr):
+        if stream is not None:
+            with contextlib.suppress(OSError):
+                stream.close()
+    with contextlib.suppress(OSError):
+        proc.wait()
 
 
 # Extension to content-type mapping
@@ -97,9 +111,9 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         target = urllib.parse.urljoin(req.full_url, newurl)
         target_lower = target.lower()
         if not target_lower.startswith(("http://", "https://")):
-            raise EnvAliasException(f"Rejected redirect to disallowed scheme: {target!r}")
+            raise EnvAliasException(f"Rejected redirect to disallowed scheme: {_redact(target)!r}")
         if req.full_url.lower().startswith("https://") and target_lower.startswith("http://"):
-            raise EnvAliasException(f"Rejected insecure HTTPS-to-HTTP redirect: {target!r}")
+            raise EnvAliasException(f"Rejected insecure HTTPS-to-HTTP redirect: {_redact(target)!r}")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -159,11 +173,12 @@ class EnvAliasSource:
 
     @staticmethod
     def remote(url: str) -> SourcedContent:
-        logger.debug(f"EnvAliasContent.remote({url=})")
+        safe_url = _redact(url)
+        logger.debug(f"EnvAliasContent.remote(url={safe_url!r})")
 
         def _validate_scheme(u: str) -> None:
             if not u.lower().startswith(("http://", "https://")):
-                raise EnvAliasException(f"Rejected URL with disallowed scheme: {u!r}")
+                raise EnvAliasException(f"Rejected URL with disallowed scheme: {_redact(u)!r}")
 
         _validate_scheme(url)
 
@@ -172,23 +187,30 @@ class EnvAliasSource:
 
         try:
             with opener.open(req, timeout=_REMOTE_TIMEOUT_SECONDS) as res:
-                _validate_scheme(res.url)
+                final_url = res.url
+                _validate_scheme(final_url)
                 raw = res.read(_REMOTE_MAX_RESPONSE_BYTES + 1)
                 if len(raw) > _REMOTE_MAX_RESPONSE_BYTES:
-                    raise EnvAliasException(f"Response from {url!r} exceeds {_REMOTE_MAX_RESPONSE_BYTES} byte limit")
+                    raise EnvAliasException(
+                        f"Response from {safe_url!r} exceeds {_REMOTE_MAX_RESPONSE_BYTES} byte limit"
+                    )
                 content = raw.decode("utf-8")
                 info = res.info()
         except EnvAliasException:
             raise
-        except (urllib.error.URLError, OSError, TimeoutError, UnicodeDecodeError) as e:
-            raise EnvAliasException(f"Failed to fetch remote source {url!r}: {e}", detail=e) from e
+        except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError, UnicodeDecodeError) as e:
+            redacted_err = _redact(str(e))
+            raise EnvAliasException(
+                f"Failed to fetch remote source {safe_url!r}: {redacted_err}", detail=redacted_err
+            ) from e
 
-        content_type = _sniff_content_type(url, info.get("content-type"))
+        url_path = urllib.parse.urlparse(final_url).path
+        content_type = _sniff_content_type(url_path, info.get("content-type"))
 
-        logger.debug(f"EnvAliasContent.remote({url!r}) > {content_type=}")
+        logger.debug(f"EnvAliasContent.remote({safe_url!r}) > {content_type=}")
 
         if not content:
-            raise EnvAliasException(f"Empty content received from {url=}")
+            raise EnvAliasException(f"Empty content received from url={safe_url!r}")
 
         return SourcedContent(
             source=str(url), source_method=SourceMethod.REMOTE, content=content, content_type=content_type
@@ -199,7 +221,14 @@ class EnvAliasSource:
         logger.debug(f"EnvAliasContent.execute(command_line={_redact(command_line)!r})")
 
         sp = subprocess.Popen(command_line, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        stdout, stderr = sp.communicate()
+        try:
+            stdout, stderr = sp.communicate(timeout=_SUBPROCESS_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired as e:
+            _terminate_timed_out_proc(sp)
+            raise EnvAliasException(
+                f"EnvAliasSource.execute timed out after {_SUBPROCESS_TIMEOUT_SECONDS}s.",
+                detail=_redact(command_line),
+            ) from e
 
         if sp.returncode != 0:
             stdout_return = " ".join(stdout.decode("utf-8", errors="replace").split("\n"))[:256].strip()
@@ -252,13 +281,17 @@ class EnvAliasSource:
         if not os.path.isfile(filename):
             raise EnvAliasException(f"Unable to locate file {str(filename)!r}")
 
-        if not selector or len(selector.split(":")) != 2:
+        if not selector or ":" not in selector:
             raise EnvAliasException(
                 "Malformed keepass selector; must provide keepass-path to entry -and- "
                 "the attribute name using a ':' separator in between."
             )
 
-        keepass_path, keepass_attribute = selector.split(":")
+        keepass_path, keepass_attribute = selector.rsplit(":", 1)
+        if not keepass_path or not keepass_attribute:
+            raise EnvAliasException(
+                "Malformed keepass selector; both keepass-path and attribute name must be non-empty."
+            )
 
         # P1-2: build an argv list (no shell=True) and deliver the password via
         # stdin, instead of interpolating selector/source values into a shell
@@ -273,6 +306,7 @@ class EnvAliasSource:
             "--show-protected",
             "--attributes",
             keepass_attribute,
+            "--",
             str(filename),
             keepass_path,
         ]
@@ -281,13 +315,19 @@ class EnvAliasSource:
         returncode, stdout, stderr = EnvAliasSource._keepass_run(command=command, password=password)
 
         if returncode != 0:
-            stderr_return = " ".join(str(stderr.decode("utf8")).split("\n"))[:256].strip()
+            stderr_return = " ".join(stderr.decode("utf-8", errors="replace").split("\n"))[:256].strip()
             raise EnvAliasException(
                 f"EnvAliasSource.keepass stderr: {_redact(stderr_return)!r}",
                 detail=_redact(" ".join(command)),
             )
 
-        content = stdout.decode("utf8").rstrip("\n")
+        try:
+            content = stdout.decode("utf-8").rstrip("\n")
+        except UnicodeDecodeError as e:
+            raise EnvAliasException(
+                "EnvAliasSource.keepass produced non-UTF-8 output.",
+                detail=_redact(" ".join(command)),
+            ) from e
         return SourcedContent(
             source=str(filename),
             source_method=SourceMethod.KEEPASS,
@@ -308,7 +348,14 @@ class EnvAliasSource:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
-        stdout, stderr = proc.communicate(input=password.encode("utf8"))
+        try:
+            stdout, stderr = proc.communicate(input=password.encode("utf-8"), timeout=_SUBPROCESS_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired as e:
+            _terminate_timed_out_proc(proc)
+            raise EnvAliasException(
+                f"EnvAliasSource.keepass timed out after {_SUBPROCESS_TIMEOUT_SECONDS}s.",
+                detail=_redact(" ".join(command)),
+            ) from e
         return proc.returncode, stdout, stderr
 
     @staticmethod
@@ -345,7 +392,7 @@ class EnvAliasSource:
                 os.unlink(ephemeral_path)
             raise
 
-        command = [ansible_vault, "decrypt", "--output", "-", str(filename)]
+        command = [ansible_vault, "decrypt", "--output", "-", "--", str(filename)]
         child_env = {
             **os.environ,
             random_envvar: password,
@@ -394,7 +441,14 @@ class EnvAliasSource:
             stderr=subprocess.PIPE,
             env=env,
         )
-        stdout, stderr = proc.communicate()
+        try:
+            stdout, stderr = proc.communicate(timeout=_SUBPROCESS_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired as e:
+            _terminate_timed_out_proc(proc)
+            raise EnvAliasException(
+                f"EnvAliasSource.ansible_vault timed out after {_SUBPROCESS_TIMEOUT_SECONDS}s.",
+                detail=_redact(" ".join(command)),
+            ) from e
         return proc.returncode, stdout, stderr
 
     @staticmethod
@@ -440,7 +494,32 @@ class EnvAliasSource:
                 raise EnvAliasException(
                     f"Existing vault password file {vault_password_file!r} is not a regular file owned by current user."
                 ) from None
-            if stat.S_IMODE(st.st_mode) != 0o700:
+            existing_content: str | None = None
+            read_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+            try:
+                rfd = os.open(vault_password_file, read_flags)
+            except OSError:
+                existing_content = None
+            else:
+                with os.fdopen(rfd, "r", encoding="utf-8") as f:
+                    try:
+                        existing_content = f.read()
+                    except (OSError, UnicodeDecodeError):
+                        existing_content = None
+            if existing_content != ansible_vault_password_script:
+                tmp_fd, tmp_path = tempfile.mkstemp(prefix=".vault-pw-", dir=vault_dir)
+                try:
+                    with os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
+                        f.write(ansible_vault_password_script)
+                    os.chmod(tmp_path, 0o700)
+                    os.replace(tmp_path, vault_password_file)
+                except OSError as e:
+                    with contextlib.suppress(OSError):
+                        os.unlink(tmp_path)
+                    raise EnvAliasException(
+                        f"Unable to rewrite vault password file {vault_password_file!r}", detail=e
+                    ) from e
+            elif stat.S_IMODE(st.st_mode) != 0o700:
                 os.chmod(vault_password_file, 0o700)
         except OSError as e:
             raise EnvAliasException(f"Unable to create vault password file {vault_password_file!r}", detail=e) from e
@@ -469,7 +548,7 @@ class EnvAliasSource:
         if not os.path.isfile(filename):
             raise EnvAliasException(f"Unable to locate file {str(filename)!r}")
 
-        command = [sops_bin, "--decrypt", str(filename)]
+        command = [sops_bin, "--decrypt", "--", str(filename)]
         logger.debug(f"EnvAliasSource.sops(command={_redact(' '.join(command))!r})")
 
         returncode, stdout, stderr = EnvAliasSource._sops_run(command=command)
@@ -516,20 +595,28 @@ class EnvAliasSource:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
-        stdout, stderr = proc.communicate()
+        try:
+            stdout, stderr = proc.communicate(timeout=_SUBPROCESS_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired as e:
+            _terminate_timed_out_proc(proc)
+            raise EnvAliasException(
+                f"EnvAliasSource.sops timed out after {_SUBPROCESS_TIMEOUT_SECONDS}s.",
+                detail=_redact(" ".join(command)),
+            ) from e
         return proc.returncode, stdout, stderr
 
     @staticmethod
     def sha256_shaker(value: str | bytes, rounds: int = 1, salt: str = _SALT_SHAKE, _round_count: int = 0) -> str:
         if _round_count == rounds:
-            return base64.b64encode(value, altchars=b"az").decode()  # type: ignore[arg-type]
+            raw = value.encode("utf-8") if isinstance(value, str) else value
+            return base64.b64encode(raw, altchars=b"az").decode()
 
         h = hashlib.sha256()
         if isinstance(value, str):
             value = value.encode("utf8")
         h.update(salt.encode() + value)
 
-        return EnvAliasSource.sha256_shaker(value=h.digest(), rounds=rounds, _round_count=_round_count + 1)
+        return EnvAliasSource.sha256_shaker(value=h.digest(), rounds=rounds, salt=salt, _round_count=_round_count + 1)
 
 
 class SourceStrategy(NamedTuple):
@@ -540,9 +627,38 @@ class SourceStrategy(NamedTuple):
 
 SOURCE_STRATEGIES: list[SourceStrategy] = [
     SourceStrategy(
+        name="keepass",
+        matches=lambda d: bool(d.source and d.keepass_password is not None),
+        fetch=lambda d: EnvAliasSource.keepass(
+            filename=Path(d.source or ""),
+            password=d.keepass_password or "",
+            selector=d.selector,
+        ),
+    ),
+    SourceStrategy(
+        name="ansible_vault",
+        matches=lambda d: bool(d.source and d.ansible_vault_password is not None),
+        fetch=lambda d: EnvAliasSource.ansible_vault(
+            filename=Path(d.source or ""),
+            password=d.ansible_vault_password or "",
+        ),
+    ),
+    SourceStrategy(
+        name="ansible_vault_password_file",
+        matches=lambda d: bool(d.ansible_vault_password and d.ansible_vault_password_file),
+        fetch=lambda d: EnvAliasSource.ansible_vault_password_file(
+            password=d.ansible_vault_password or "",
+        ),
+    ),
+    SourceStrategy(
+        name="sops",
+        matches=lambda d: bool(d.source and d.sops),
+        fetch=lambda d: EnvAliasSource.sops(filename=Path(d.source or "")),
+    ),
+    SourceStrategy(
         name="remote",
         matches=lambda d: bool(d.source and d.source.lower().startswith(("http://", "https://"))),
-        fetch=lambda d: EnvAliasSource.remote(url=d.source),  # type: ignore[arg-type]
+        fetch=lambda d: EnvAliasSource.remote(url=d.source or ""),
     ),
     SourceStrategy(
         name="stdin",
@@ -555,42 +671,13 @@ SOURCE_STRATEGIES: list[SourceStrategy] = [
         fetch=lambda d: EnvAliasSource.getpass(prompt=f"Enter {d.name!r} value using <getpass>: "),
     ),
     SourceStrategy(
-        name="keepass",
-        matches=lambda d: bool(d.source and d.keepass_password),
-        fetch=lambda d: EnvAliasSource.keepass(
-            filename=Path(d.source),
-            password=d.keepass_password,
-            selector=d.selector,  # type: ignore[arg-type]
-        ),
-    ),
-    SourceStrategy(
-        name="ansible_vault",
-        matches=lambda d: bool(d.source and d.ansible_vault_password),
-        fetch=lambda d: EnvAliasSource.ansible_vault(
-            filename=Path(d.source),
-            password=d.ansible_vault_password,  # type: ignore[arg-type]
-        ),
-    ),
-    SourceStrategy(
-        name="ansible_vault_password_file",
-        matches=lambda d: bool(d.ansible_vault_password and d.ansible_vault_password_file),
-        fetch=lambda d: EnvAliasSource.ansible_vault_password_file(  # type: ignore[arg-type]
-            password=d.ansible_vault_password
-        ),
-    ),
-    SourceStrategy(
-        name="sops",
-        matches=lambda d: bool(d.source and d.sops),
-        fetch=lambda d: EnvAliasSource.sops(filename=Path(d.source)),  # type: ignore[arg-type]
-    ),
-    SourceStrategy(
         name="local",
         matches=lambda d: bool(d.source),
-        fetch=lambda d: EnvAliasSource.local(filename=Path(d.source)),  # type: ignore[arg-type]
+        fetch=lambda d: EnvAliasSource.local(filename=Path(d.source or "")),
     ),
     SourceStrategy(
         name="exec",
         matches=lambda d: bool(d.exec_),
-        fetch=lambda d: EnvAliasSource.execute(command_line=d.exec_),  # type: ignore[arg-type]
+        fetch=lambda d: EnvAliasSource.execute(command_line=d.exec_ or ""),
     ),
 ]

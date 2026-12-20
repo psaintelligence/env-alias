@@ -1,0 +1,136 @@
+[project]
+site_name = "Env Alias"
+site_url = "https://psaintelligence.github.io/env-alias/"
+site_author = "Nicholas de Jong"
+site_description = "Env Alias is an environment variable swiss-army-knife that enables loading complex collections of environment variables from a variety of sources only when you require them, thus reducing risks in working with sensitive environment values."
+repo_url = "https://github.com/psaintelligence/env-alias"
+repo_name = "psaintelligence/env-alias"
+copyright = "Copyright &copy; 2021 - 2026 PSA Intelligence Pte Ltd"
+docs_dir = "docs"
+extra_css = ["assets/css/extra.css"]
+extra_javascript = ["assets/js/extra.js"]
+
+nav = [
+  { "Env Alias" = [
+    { "Home" = "index.md" },
+    { "Definition Attributes" = [
+      "definition-attributes/source.md",
+      "definition-attributes/parser.md",
+      "definition-attributes/selector.md",
+      "definition-attributes/name.md",
+      "definition-attributes/value.md",
+      "definition-attributes/template.md",
+      "definition-attributes/value-to.md",
+      "definition-attributes/exec.md",
+      "definition-attributes/override.md",
+      "definition-attributes/keepass-password.md",
+      "definition-attributes/ansible-vault-password.md",
+      "definition-attributes/ansible-vault-password-file.md",
+      "definition-attributes/sops.md",
+    ] },
+    { "Extended Examples" = [
+      "examples/aws-credentials.md",
+      "examples/terraform-aws-project.md",
+      "examples/ansible-project.md",
+      "examples/keepass-secret-bundle.md",
+      "examples/keepass-chained-secret.md",
+      "examples/multi-provider-ini.md",
+      "examples/value-reuse.md",
+      "examples/remote-config.md",
+      "examples/structured-files.md",
+      "examples/per-session-secrets.md",
+      "examples/project-readiness.md",
+      "examples/terminal-messages.md",
+      "examples/multi-file.md",
+    ] },
+    { "Other" = [
+      "security.md",
+      "debugging.md",
+      "troubleshooting.md",
+      "development.md",
+      "license.md",
+      "project.md",
+    ] },
+  ] },
+  { "GitHub" = "https://github.com/psaintelligence" },
+  { "PSA Intelligence" = "https://www.psaintelligence.com" },
+]
+
+[project.theme]
+variant = "classic"
+language = "en"
+logo = "assets/img/terminal-128x128.png"
+favicon = "assets/img/terminal-128x128.png"
+features = [
+  "navigation.expand",
+  "navigation.top",
+  "navigation.tabs",
+  "navigation.tabs.sticky",
+  "search.highlight",
+]
+
+[project.theme.font]
+text = "Roboto"
+code = "Roboto Mono"
+
+[[project.theme.palette]]
+scheme = "default"
+primary = "orange"
+
+[[project.extra.social]]
+icon = "fontawesome/brands/github"
+link = "https://github.com/psaintelligence/env-alias"
+
+[[project.extra.social]]
+icon = "fontawesome/brands/python"
+link = "https://pypi.org/project/env-alias/"
+
+[[project.extra.social]]
+icon = "octicons/browser-16"
+link = "https://www.psaintelligence.com"
+
+[project.markdown_extensions]
+abbr = {}
+admonition = {}
+attr_list = {}
+def_list = {}
+footnotes = {}
+md_in_html = {}
+meta = {}
+"pymdownx.inlinehilite" = {}
+"pymdownx.snippets" = {}
+"pymdownx.caret" = {}
+"pymdownx.details" = {}
+"pymdownx.keys" = {}
+"pymdownx.mark" = {}
+"pymdownx.smartsymbols" = {}
+"pymdownx.tilde" = {}
+
+[project.markdown_extensions.toc]
+permalink = true
+
+[project.markdown_extensions."pymdownx.arithmatex"]
+generic = true
+
+[project.markdown_extensions."pymdownx.betterem"]
+smart_enable = "all"
+
+[project.markdown_extensions."pymdownx.highlight"]
+anchor_linenums = true
+line_spans = "__span"
+pygments_lang_class = true
+
+[project.markdown_extensions."pymdownx.emoji"]
+emoji_index = "zensical.extensions.emoji.twemoji"
+emoji_generator = "zensical.extensions.emoji.to_svg"
+
+[project.markdown_extensions."pymdownx.superfences"]
+custom_fences = [
+  { name = "mermaid", class = "mermaid", format = "pymdownx.superfences.fence_code_format" },
+]
+
+[project.markdown_extensions."pymdownx.tabbed"]
+alternate_style = true
+
+[project.markdown_extensions."pymdownx.tasklist"]
+custom_checkbox = true

@@ -10,7 +10,7 @@ from ..exceptions import EnvAliasException
 from ..lib.definitions import EnvAliasDefinitions
 from ..lib.logger import logger_get
 from ..lib.selector import PARSER_STRATEGIES, EnvAliasSelector
-from ..lib.source import SOURCE_STRATEGIES, _secrets_to_redact
+from ..lib.source import SOURCE_STRATEGIES, _redact, _secrets_to_redact
 from ..models.constants import ContentType, ParserType, SelectorType, ShellType, SourceMethod, ValueTo
 from ..models.envalias_definition import TEMPLATE_TOKEN_RE, EnvAliasDefinition, extract_template_placeholders
 from ..models.sourced_content import SourcedContent
@@ -30,15 +30,6 @@ _CONTENT_TO_PARSER: dict[ContentType, ParserType] = {
 }
 
 _ENV_REPLACEMENT_ATTRS = ("value", "source", "parser", "selector", "keepass_password", "ansible_vault_password")
-
-
-def _redact_secrets(text: str, secrets: dict[str, str]) -> str:
-    """Replace secret values with <redacted> in debug output."""
-    redacted = text
-    for value in secrets.values():
-        if value and len(value) > 2:
-            redacted = redacted.replace(value, "<redacted>")
-    return redacted
 
 
 def _sh_single_quote(s: str) -> str:
@@ -93,6 +84,7 @@ class EnvAliasGenerator:
 
     def generate(self) -> None:
         logger.debug("EnvAliasGenerator.generate()")
+        base_env = os.environ.copy()
         _secrets_to_redact.clear()
 
         try:
@@ -106,6 +98,8 @@ class EnvAliasGenerator:
             for line in all_exports:
                 print(line, file=sys.stdout)
         finally:
+            os.environ.clear()
+            os.environ.update(base_env)
             _secrets_to_redact.clear()
 
     def run(self, command: list[str]) -> int:
@@ -288,7 +282,17 @@ class EnvAliasGenerator:
                 logger.debug(f"Skipping {definition.name!r} because already set and definition.override=False.")
                 continue
 
-            value = self.get_definition_value(definition=self.update_env_replacement_attributes(definition))
+            resolved_definition = self.update_env_replacement_attributes(definition)
+            if resolved_definition.keepass_password:
+                _secrets_to_redact[f"{resolved_definition.name}:keepass_password"] = (
+                    resolved_definition.keepass_password
+                )
+            if resolved_definition.ansible_vault_password:
+                _secrets_to_redact[f"{resolved_definition.name}:ansible_vault_password"] = (
+                    resolved_definition.ansible_vault_password
+                )
+
+            value = self.get_definition_value(definition=resolved_definition)
 
             if value is not None:  # NB: not just "if value" because value could be a valid empty string
                 self.values_generated[definition.name] = value
@@ -332,6 +336,7 @@ class EnvAliasGenerator:
         value_str = "" if env_value is None else str(env_value)
         if target_shell == ShellType.FISH:
             output = f"{output_prefix}set -gx {env_name} {_fish_single_quote(value_str)}"
+            redacted_output = f"{output_prefix}set -gx {env_name} <redacted>"
         else:
             # Value is POSIX single-quoted unconditionally: double quotes would let
             # the shell expand $, `, \, and a literal " would terminate the string
@@ -340,7 +345,8 @@ class EnvAliasGenerator:
             # (asserted by ~15 tests and intentional shell-history suppression);
             # it is validated above so the double quotes carry no injection risk.
             output = f'{output_prefix}export "{env_name}"={_sh_single_quote(value_str)}'
-        logger.debug(f"output={_redact_secrets(output, self.values_generated)!r}")
+            redacted_output = f'{output_prefix}export "{env_name}"=<redacted>'
+        logger.debug(f"output={redacted_output!r}")
         return output
 
     def render_template(self, template: str) -> str:
@@ -429,6 +435,10 @@ class EnvAliasGenerator:
             attr_value = getattr(definition, attr_name)
             if attr_value and str(attr_value).startswith("env:"):
                 setattr(definition, attr_name, self.get_replacement_env_value(attr_value))
+        try:
+            definition.validate_cross_field_constraints()
+        except ValueError as e:
+            raise EnvAliasException(_redact(str(e))) from e
         return definition
 
     def get_replacement_env_value(self, value: str) -> str:

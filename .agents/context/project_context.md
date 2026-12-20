@@ -20,7 +20,7 @@ working-tree state. This file covers the stack, the *why* behind the design, and
 | Lint + format | `ruff` 0.16 | Rules `E,W,F,I,B,C4,UP,SIM`; line length 120; double quotes. |
 | Type checker | `basedpyright` 1.39.9 | `typeCheckingMode = "standard"`, `pythonVersion = "3.10"`; 7 `report* = "none"` overrides and 5 `report* = "warning"` (see `pyproject.toml`) — pass is a signal, not a guarantee. |
 | Tests | `pytest` | `pytest-cov` with `--cov-fail-under=80`; markers `network`, `slow`, `requires_keepassxc`, `requires_ansible_vault`. Coverage is measured. |
-| Docs | `mkdocs-material` | `docs/` is a **separate uv project** with its own `pyproject.toml` and `uv.lock`, pinned to Python 3.12. Use the `docs-*` Makefile targets (`docs-build` runs `mkdocs build --strict`). |
+| Docs | `zensical` | `docs/` is a **separate uv project** with its own `pyproject.toml` and `uv.lock`, pinned to Python 3.12+. Use the `docs-*` Makefile targets (`docs-build` runs `zensical build --clean --strict`). |
 | CLI surface | stdlib only | Argument parsing uses stdlib `argparse` in `main.py`. |
 
 Historical note: the project previously used `pdm` + `slap-cli` + `mypy`. Those are gone from
@@ -184,7 +184,7 @@ manual verification step in `../workflows/post-implementation-verification.md`.
 * Tests mutate global `os.environ` (the generator does so by design). There is an autouse
   `isolate_environ` fixture in `tests/conftest.py` that snapshots and restores it; rely on that rather
   than restoring manually.
-* `tests/conftest.py` provides reusable fixtures (`config_file`, `mkdocs_nav`, `isolate_environ`,
+* `tests/conftest.py` provides reusable fixtures (`config_file`, `zensical_nav`, `isolate_environ`,
   `http_file_server`) — prefer them over copy-pasting setup code into new test modules.
 * `tests/__init__.py` is empty by design; keep it that way.
 * Network tests are marked `network`, and KeePass/Ansible-Vault tests require their binaries. The

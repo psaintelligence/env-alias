@@ -68,11 +68,11 @@ def test_all_attribute_docs_pages_are_expected() -> None:
 
 
 @pytest.mark.skipif(
-    not (_PROJECT_ROOT / "docs" / "mkdocs.yml").is_file(),
-    reason="mkdocs.yml not present",
+    not (_PROJECT_ROOT / "docs" / "zensical.toml").is_file(),
+    reason="zensical.toml not present",
 )
-def test_nav_covers_every_attribute(mkdocs_nav) -> None:
-    """Every user-facing attribute doc page must appear in the mkdocs nav (P3-7)."""
-    nav_basenames = {Path(entry).name for entry in mkdocs_nav}
+def test_nav_covers_every_attribute(zensical_nav) -> None:
+    """Every user-facing attribute doc page must appear in the zensical nav (P3-7)."""
+    nav_basenames = {Path(entry).name for entry in zensical_nav}
     for doc_file in _USER_ATTR_TO_DOC.values():
-        assert doc_file in nav_basenames, f"attribute doc {doc_file!r} missing from docs/mkdocs.yml nav"
+        assert doc_file in nav_basenames, f"attribute doc {doc_file!r} missing from docs/zensical.toml nav"

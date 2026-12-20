@@ -11,10 +11,14 @@ These tests mock ``EnvAliasSource.execute`` and ``shutil.which`` so they run
 without keepassxc-cli or ansible-vault installed.
 """
 
+import base64
 import glob
+import hashlib
 import logging
 import os
+import stat
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -22,10 +26,12 @@ from unittest.mock import patch
 import pytest
 
 from env_alias.exceptions import EnvAliasException
+from env_alias.lib import source as source_mod
 from env_alias.lib.definitions import EnvAliasDefinitions
 from env_alias.lib.generator import EnvAliasGenerator
 from env_alias.lib.logger import LoggingFormatterWrapper
-from env_alias.lib.source import EnvAliasSource, _secrets_to_redact
+from env_alias.lib.source import EnvAliasSource, _redact, _secrets_to_redact
+from env_alias.models.constants import ShellType
 
 PASSWORD = "super-secret-password-12345"
 
@@ -158,7 +164,7 @@ def test_ansible_vault_hostile_filename_not_shell_executed(tmp_path: Path, monke
     ):
         EnvAliasSource.ansible_vault(filename=hostile, password=PASSWORD)
 
-    assert captured_cmds == [["/usr/bin/ansible-vault", "decrypt", "--output", "-", str(hostile)]]
+    assert captured_cmds == [["/usr/bin/ansible-vault", "decrypt", "--output", "-", "--", str(hostile)]]
     assert not pwn_file.exists()
 
 
@@ -261,3 +267,169 @@ def test_logger_formatter_respects_colorize_false_and_preserves_record(monkeypat
     monkeypatch.setattr("sys.stderr.isatty", lambda: False)
     plain = fmt_on.format(record)
     assert "\x1b[" not in plain
+
+
+def test_build_export_does_not_log_raw_value_under_debug(
+    tmp_path: Path, monkeypatch, config_file, caplog, capsys
+) -> None:
+    """build_export() must never log raw env_value or inline ansible_vault_password under DEBUG."""
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    vault_pw = "inline-super-secret-vault-pw-999"
+    f = config_file(
+        f"    ANSIBLE_VAULT_PASSWORD_FILE:\n"
+        f"        ansible_vault_password: '{vault_pw}'\n"
+        f"        ansible_vault_password_file: true\n"
+    )
+    gen = EnvAliasGenerator(config_file=f)
+    with caplog.at_level(logging.DEBUG, logger="env-alias"):
+        gen.generate()
+        gen.build_export("SHORT_SEC", "xy")
+        gen.build_export("FISH_SEC", "fish-secret-value-42", shell=ShellType.FISH)
+
+    capsys.readouterr()
+    assert vault_pw not in caplog.text
+    assert "fish-secret-value-42" not in caplog.text
+    assert "'xy'" not in caplog.text
+    assert "<redacted>" in caplog.text
+
+
+def test_redact_sorts_longest_first() -> None:
+    """Shorter secrets must not partially redact longer secrets containing them."""
+    secrets_map = {"SHORT": "secret", "LONG": "my-secret-token"}
+    assert _redact("url?tok=my-secret-token", secrets_map) == "url?tok=<redacted>"
+
+
+def test_generate_restores_os_environ_on_success_and_failure(config_file, capsys) -> None:
+    """generate() must restore os.environ in finally: so library callers suffer no secret pollution."""
+    os.environ["EXISTING_KEEP"] = "original-value"
+    try:
+        f_ok = config_file(
+            "    INTERNAL_SEC:\n"
+            "        name: null\n"
+            "        value: 'hidden-secret'\n"
+            "    EXPORTED_SEC:\n"
+            "        value: 'public-secret'\n"
+            "    EXISTING_KEEP:\n"
+            "        value: 'overwritten-during-run'\n"
+        )
+        EnvAliasGenerator(config_file=f_ok).generate()
+        capsys.readouterr()
+        assert "INTERNAL_SEC" not in os.environ
+        assert "EXPORTED_SEC" not in os.environ
+        assert os.environ["EXISTING_KEEP"] == "original-value"
+
+        f_fail = config_file(
+            "    LEAK_CANDIDATE:\n        value: 'should-not-stick'\n    FAIL_STEP:\n        exec: 'exit 1'\n"
+        )
+        with pytest.raises(EnvAliasException):
+            EnvAliasGenerator(config_file=f_fail).generate()
+        assert "LEAK_CANDIDATE" not in os.environ
+        assert os.environ["EXISTING_KEEP"] == "original-value"
+    finally:
+        os.environ.pop("EXISTING_KEEP", None)
+
+
+def test_ansible_vault_password_file_rewrites_empty_or_corrupted_file(tmp_path: Path, monkeypatch) -> None:
+    """Existing empty or corrupted vault password file must be atomically rewritten."""
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    pw = "rewrite-test-password"
+
+    first = EnvAliasSource.ansible_vault_password_file(password=pw)
+    expected_script = Path(first.content).read_text(encoding="utf-8")
+
+    # Truncate to empty
+    Path(first.content).write_text("", encoding="utf-8")
+    os.chmod(first.content, 0o644)
+    second = EnvAliasSource.ansible_vault_password_file(password=pw)
+    assert second.content == first.content
+    assert Path(second.content).read_text(encoding="utf-8") == expected_script
+    assert stat.S_IMODE(os.lstat(second.content).st_mode) == 0o700
+
+    # Corrupt with non-UTF-8 bytes
+    Path(first.content).write_bytes(b"\xff\xfe\x00corrupt")
+    third = EnvAliasSource.ansible_vault_password_file(password=pw)
+    assert Path(third.content).read_text(encoding="utf-8") == expected_script
+    assert stat.S_IMODE(os.lstat(third.content).st_mode) == 0o700
+
+
+def test_sha256_shaker_forwards_custom_salt_across_rounds() -> None:
+    """Custom salt must be applied on every recursive round of sha256_shaker()."""
+    custom_salt = "custom-salt-value"
+    actual = EnvAliasSource.sha256_shaker(value="my-password", rounds=3, salt=custom_salt)
+
+    digest: bytes = b"my-password"
+    for _ in range(3):
+        digest = hashlib.sha256(custom_salt.encode() + digest).digest()
+    expected = base64.b64encode(digest, altchars=b"az").decode()
+    assert actual == expected
+
+
+def test_keepass_selector_rsplit_option_terminator_and_encoding(tmp_path: Path) -> None:
+    """keepass() uses rsplit(':', 1), passes '--', rejects empty parts, and handles non-UTF-8 safely."""
+    f = _make_fake_file(tmp_path)
+    captured: list[list[str]] = []
+
+    def fake_run(command: list[str], password: str) -> tuple[int, bytes, bytes]:
+        captured.append(command)
+        return (0, b"val\n", b"")
+
+    with (
+        patch("env_alias.lib.source.shutil.which", return_value="/usr/bin/keepassxc-cli"),
+        patch.object(EnvAliasSource, "_keepass_run", side_effect=fake_run),
+    ):
+        res = EnvAliasSource.keepass(filename=f, password=PASSWORD, selector="group/https://example.com:Password")
+    assert res.content == "val"
+    assert captured == [
+        [
+            "/usr/bin/keepassxc-cli",
+            "show",
+            "--quiet",
+            "--show-protected",
+            "--attributes",
+            "Password",
+            "--",
+            str(f),
+            "group/https://example.com",
+        ]
+    ]
+
+    for bad_selector in (None, "", "no-colon", ":Password", "group/entry:", ":"):
+        with (
+            patch("env_alias.lib.source.shutil.which", return_value="/usr/bin/keepassxc-cli"),
+            pytest.raises(EnvAliasException, match="Malformed keepass selector"),
+        ):
+            EnvAliasSource.keepass(filename=f, password=PASSWORD, selector=bad_selector)
+
+    # Non-UTF-8 stderr must not raise uncaught UnicodeDecodeError
+    with (
+        patch("env_alias.lib.source.shutil.which", return_value="/usr/bin/keepassxc-cli"),
+        patch.object(EnvAliasSource, "_keepass_run", return_value=(1, b"", b"\xff\xfe bad")),
+        pytest.raises(EnvAliasException, match="EnvAliasSource.keepass stderr"),
+    ):
+        EnvAliasSource.keepass(filename=f, password=PASSWORD, selector="group/entry:Password")
+
+    # Non-UTF-8 stdout must raise EnvAliasException
+    with (
+        patch("env_alias.lib.source.shutil.which", return_value="/usr/bin/keepassxc-cli"),
+        patch.object(EnvAliasSource, "_keepass_run", return_value=(0, b"\xff\xfe", b"")),
+        pytest.raises(EnvAliasException, match="non-UTF-8"),
+    ):
+        EnvAliasSource.keepass(filename=f, password=PASSWORD, selector="group/entry:Password")
+
+
+def test_subprocess_timeouts_raise_envalias_exception(monkeypatch) -> None:
+    """All subprocess runners must abort with EnvAliasException on timeout."""
+    monkeypatch.setattr(source_mod, "_SUBPROCESS_TIMEOUT_SECONDS", 0.05)
+    sleep_cmd = [sys.executable, "-c", "import time; time.sleep(5)"]
+
+    with pytest.raises(EnvAliasException, match="timed out"):
+        EnvAliasSource.execute(f"{sys.executable} -c 'import time; time.sleep(5)'")
+
+    with pytest.raises(EnvAliasException, match="timed out"):
+        EnvAliasSource._keepass_run(sleep_cmd, password="pw")
+
+    with pytest.raises(EnvAliasException, match="timed out"):
+        EnvAliasSource._ansible_vault_run(sleep_cmd, env=os.environ.copy())
+
+    with pytest.raises(EnvAliasException, match="timed out"):
+        EnvAliasSource._sops_run(sleep_cmd)

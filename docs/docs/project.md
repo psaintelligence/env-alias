@@ -1,6 +1,6 @@
 # Project
 
-[![PyPi](https://img.shields.io/pypi/v/env-alias.svg)](https://pypi.python.org/pypi/env-alias/)
+[![PyPi](https://img.shields.io/pypi/v/env-alias.svg)](https://pypi.org/project/env-alias/)
 [![Python Versions](https://img.shields.io/pypi/pyversions/env-alias.svg)](https://github.com/psaintelligence/env-alias/)
 [![Build Status](https://github.com/psaintelligence/env-alias/actions/workflows/project-tests.yml/badge.svg)](https://github.com/psaintelligence/env-alias/actions/workflows/project-tests.yml)
 ![License](https://img.shields.io/github/license/psaintelligence/env-alias.svg)
