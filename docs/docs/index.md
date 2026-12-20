@@ -1,9 +1,9 @@
 # Env Alias
 
 [![PyPi](https://img.shields.io/pypi/v/env-alias.svg)](https://pypi.python.org/pypi/env-alias/)
-[![Python Versions](https://img.shields.io/pypi/pyversions/env-alias.svg)](https://github.com/threatpatrols/env-alias/)
-[![Build Status](https://github.com/threatpatrols/env-alias/actions/workflows/project-tests.yml/badge.svg)](https://github.com/threatpatrols/env-alias/actions/workflows/project-tests.yml)
-![License](https://img.shields.io/github/license/threatpatrols/env-alias.svg)
+[![Python Versions](https://img.shields.io/pypi/pyversions/env-alias.svg)](https://github.com/psaintelligence/env-alias/)
+[![Build Status](https://github.com/psaintelligence/env-alias/actions/workflows/project-tests.yml/badge.svg)](https://github.com/psaintelligence/env-alias/actions/workflows/project-tests.yml)
+![License](https://img.shields.io/github/license/psaintelligence/env-alias.svg)
 
 Env Alias is an environment variable swiss-army-knife that lets you load complex collections of environment
 variables from a variety of sources **only when you need them**, reducing the risk of working with sensitive values.

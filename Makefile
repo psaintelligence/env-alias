@@ -1,46 +1,72 @@
 # Makefile for env-alias
 # Enforces isolated Python virtual environments using uv to prevent local .venv leakage.
 
-.PHONY: help setup sync test test-verbose test-all coverage lint format lint-fix typecheck build smoke-wheel bump-patch bump-minor bump-major clean docs-sync docs-build docs-serve
+.PHONY: help \
+	setup sync \
+	test test-verbose test-all coverage \
+	lint format lint-fix typecheck \
+	build smoke-wheel bump-patch bump-minor bump-major clean \
+	docs-sync docs-build docs-serve
 
 .DEFAULT_GOAL := help
 
-# UV execution prefix with environment isolation
-UV := UV_PROJECT_ENVIRONMENT=$(HOME)/.local/venvs/env-alias UV_CACHE_DIR=/tmp/.uv-cache-env-alias UV_LINK_MODE=copy uv
+# Isolated uv execution prefix — keeps the venv out of the repo directory.
+VENV := $(HOME)/.local/venvs/env-alias
+CACHE := /tmp/.uv-cache-env-alias
+UV := UV_PROJECT_ENVIRONMENT=$(VENV) UV_CACHE_DIR=$(CACHE) UV_LINK_MODE=copy uv
 
 # Show help menu of available commands
 help:
-	@echo "Available commands:"
+	@echo "Setup & Environment:"
 	@echo "  make setup         - Create virtual environment and sync dependencies"
 	@echo "  make sync          - Sync python dependencies (dev environment)"
+	@echo ""
+	@echo "Testing:"
 	@echo "  make test          - Run unit and integration tests (skips network/slow)"
 	@echo "  make test-verbose  - Run tests verbosely (skips network/slow)"
 	@echo "  make test-all      - Run the full test suite incl. slow + network tests"
 	@echo "  make coverage      - Run tests with coverage report (htmlcov/)"
+	@echo ""
+	@echo "Code Quality:"
 	@echo "  make lint          - Run linting checks (ruff)"
 	@echo "  make format        - Format code (ruff)"
 	@echo "  make lint-fix      - Auto-fix linting and formatting issues"
 	@echo "  make typecheck     - Run type checking (basedpyright)"
+	@echo ""
+	@echo "Build & Release:"
 	@echo "  make build         - Build wheel and source distributions"
 	@echo "  make smoke-wheel   - Build wheel, install into throwaway venv, run CLI"
 	@echo "  make bump-patch    - Bump the patch version number (e.g. 0.1.0 -> 0.1.1)"
 	@echo "  make bump-minor    - Bump the minor version number (e.g. 0.1.0 -> 0.2.0)"
 	@echo "  make bump-major    - Bump the major version number (e.g. 0.1.0 -> 1.0.0)"
 	@echo "  make clean         - Clean build and cache artifacts"
+	@echo ""
+	@echo "Documentation:"
 	@echo "  make docs-sync     - Sync documentation dependencies"
 	@echo "  make docs-build    - Build documentation with strict warning checks"
 	@echo "  make docs-serve    - Serve documentation locally"
+	@echo ""
+
+
+# =============================================================================
+# Setup & Environment
+# =============================================================================
 
 # Create virtual environment and sync dependencies
 setup:
-	@echo "Initializing isolated virtual environment..."
-	$(UV) venv --clear $(HOME)/.local/venvs/env-alias
+	@echo "Initializing isolated virtual environment at $(VENV)..."
+	$(UV) venv --clear $(VENV)
 	@echo "Syncing dependencies..."
 	$(UV) sync --group dev
 
 # Sync Python dependencies
 sync:
 	$(UV) sync --group dev
+
+
+# =============================================================================
+# Testing
+# =============================================================================
 
 # Run tests
 test:
@@ -59,6 +85,11 @@ coverage:
 	$(UV) run --group dev pytest --cov=env_alias --cov-report=term-missing --cov-report=html
 	@echo "Coverage report generated in htmlcov/"
 
+
+# =============================================================================
+# Code Quality
+# =============================================================================
+
 # Run linting checks
 lint:
 	$(UV) run --group dev ruff check src tests
@@ -75,6 +106,11 @@ lint-fix:
 # Run type checking
 typecheck:
 	$(UV) run --group dev basedpyright
+
+
+# =============================================================================
+# Build & Release
+# =============================================================================
 
 # Build distribution packages
 build:
@@ -101,12 +137,6 @@ smoke-wheel: clean build
 	&& $$tmpdir/venv/bin/env-alias --generator $$tmpdir/def.yml \
 	&& echo "-> generator run OK"
 
-# Clean build/test/cache artifacts. Scoped finds never touch _dev/ or .git.
-clean:
-	rm -rf dist build *.egg-info src/*.egg-info
-	find src tests docs -type d \( -name __pycache__ -o -name .pytest_cache -o -name .ruff_cache \) -prune -exec rm -rf {} +
-	rm -rf .pytest_cache .ruff_cache htmlcov .coverage
-
 # Bump the patch version number (e.g. 0.1.0 -> 0.1.1)
 bump-patch:
 	$(UV) run --group dev hatch version patch
@@ -119,8 +149,21 @@ bump-minor:
 bump-major:
 	$(UV) run --group dev hatch version major
 
+# Clean build/test/cache artifacts. Scoped finds never touch _dev/ or .git.
+clean:
+	rm -rf dist build *.egg-info src/*.egg-info
+	find src tests docs -type d \( -name __pycache__ -o -name .pytest_cache -o -name .ruff_cache \) -prune -exec rm -rf {} +
+	rm -rf .pytest_cache .ruff_cache htmlcov .coverage
+
+
+# =============================================================================
+# Documentation
+# =============================================================================
+
 # UV configuration for documentation (isolated to prevent package dev conflict)
-DOCS_UV = UV_PROJECT_ENVIRONMENT=$(HOME)/.local/venvs/env-alias-docs UV_CACHE_DIR=/tmp/.uv-cache-env-alias-docs UV_LINK_MODE=copy uv
+DOCS_VENV := $(HOME)/.local/venvs/env-alias-docs
+DOCS_CACHE := /tmp/.uv-cache-env-alias-docs
+DOCS_UV := UV_PROJECT_ENVIRONMENT=$(DOCS_VENV) UV_CACHE_DIR=$(DOCS_CACHE) UV_LINK_MODE=copy uv
 
 # Sync documentation dependencies
 docs-sync:

@@ -1,9 +1,9 @@
 # Env Alias
 
 [![PyPi](https://img.shields.io/pypi/v/env-alias.svg)](https://pypi.python.org/pypi/env-alias/)
-[![Python Versions](https://img.shields.io/pypi/pyversions/env-alias.svg)](https://github.com/threatpatrols/env-alias/)
-[![Build Status](https://github.com/threatpatrols/env-alias/actions/workflows/project-tests.yml/badge.svg)](https://github.com/threatpatrols/env-alias/actions/workflows/project-tests.yml)
-![License](https://img.shields.io/github/license/threatpatrols/env-alias.svg)
+[![Python Versions](https://img.shields.io/pypi/pyversions/env-alias.svg)](https://github.com/psaintelligence/env-alias/)
+[![Build Status](https://github.com/psaintelligence/env-alias/actions/workflows/project-tests.yml/badge.svg)](https://github.com/psaintelligence/env-alias/actions/workflows/project-tests.yml)
+![License](https://img.shields.io/github/license/psaintelligence/env-alias.svg)
 
 Env Alias is an environment variable swiss-army-knife that lets you load complex collections of environment
 variables from a variety of sources **only when you need them**, reducing the risk of working with sensitive values.
@@ -170,7 +170,7 @@ exported so it can be reused in the current shell; run `unset MYPROJECT_KEEPASS_
 ## Definition attributes
 
 Each definition uses a small set of attributes to describe how its value is generated. See
-[the documentation](https://threatpatrols.github.io/env-alias/) for full detail:
+[the documentation](https://psaintelligence.github.io/env-alias/) for full detail:
 
 | Attribute | Purpose |
 |-----------|---------|
@@ -203,18 +203,18 @@ Note: `--debug` output can contain secret material — treat it as sensitive.
 * **Aliases not defined?** You must `source` (or `eval`) the output — a bare command only prints it.
 * **`Empty or malformed definitions root 'env-alias'`** — your file's `env-alias:` key is empty/null. Add entries.
 * **`keepassxc-cli` / `ansible-vault` not found** — install the respective binary and add it to `PATH`.
-* See [Troubleshooting](https://threatpatrols.github.io/env-alias/troubleshooting/) for more.
+* See [Troubleshooting](https://psaintelligence.github.io/env-alias/troubleshooting/) for more.
 
 ## Security
 
 **The `exec` attribute runs arbitrary shell commands (`shell=True`).** A malicious definition file can run any
 command on your machine. Only use definition files you wrote or audited. See
-[the security documentation](https://threatpatrols.github.io/env-alias/security/) for the full threat model.
+[the security documentation](https://psaintelligence.github.io/env-alias/security/) for the full threat model.
 
 ## Project
 
-* Docs — [threatpatrols.github.io/env-alias](https://threatpatrols.github.io/env-alias)
+* Docs — [psaintelligence.github.io/env-alias](https://psaintelligence.github.io/env-alias)
 * PyPI — [pypi.python.org/pypi/env-alias](https://pypi.python.org/pypi/env-alias/)
-* GitHub — [github.com/threatpatrols/env-alias](https://github.com/threatpatrols/env-alias)
+* GitHub — [github.com/psaintelligence/env-alias](https://github.com/psaintelligence/env-alias)
 
-This project was migrated from `github.com/ndejong/env-alias` to `github.com/threatpatrols/env-alias` in March 2025.
+This project was migrated from `github.com/ndejong/env-alias` → `github.com/threatpatrols/env-alias` (March 2025) → `github.com/psaintelligence/env-alias`.
