@@ -16,7 +16,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  UV_PROJECT_ENVIRONMENT: /home/runner/.local/venvs/env-alias
   UV_CACHE_DIR: /tmp/.uv-cache-env-alias
   UV_LINK_MODE: copy
 
@@ -49,7 +48,7 @@ jobs:
           cache-dependency-glob: uv.lock
 
       - name: Sync dependencies
-        run: uv sync --locked --group dev
+        run: UV_PROJECT_ENVIRONMENT="${HOME}/.local/venvs/env-alias" uv sync --locked --group dev
 
       - name: Lint and format check
         run: make lint
@@ -61,7 +60,7 @@ jobs:
         run: make test
 
       - name: Verify wheel contents and packaging
-        run: uv run --group dev pytest --no-cov -m slow tests/test_wheel_packaging.py
+        run: UV_PROJECT_ENVIRONMENT="${HOME}/.local/venvs/env-alias" uv run --group dev pytest --no-cov -m slow tests/test_wheel_packaging.py
 
       - name: Smoke-test the wheel
         run: make smoke-wheel
@@ -87,7 +86,7 @@ jobs:
           cache-dependency-glob: uv.lock
 
       - name: Sync dependencies
-        run: uv sync --locked --group dev
+        run: UV_PROJECT_ENVIRONMENT="${HOME}/.local/venvs/env-alias" uv sync --locked --group dev
 
       - name: Test
         run: make test

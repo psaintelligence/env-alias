@@ -2,15 +2,16 @@ import configparser
 import datetime
 import json
 import re
+import sys
 from collections.abc import Callable
 from typing import Any
 
 import yaml
 
-try:
+if sys.version_info >= (3, 11):
     import tomllib
-except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
-    import tomli as tomllib  # type: ignore[no-redef]
+else:  # pragma: no cover - Python 3.10 fallback
+    import tomli as tomllib  # pyright: ignore[reportMissingImports]
 
 from ..exceptions import EnvAliasException
 from ..models.constants import ParserType

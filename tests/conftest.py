@@ -2,16 +2,17 @@ import functools
 import http.server
 import json
 import os
+import sys
 import tempfile
 import threading
 from pathlib import Path
 
 import pytest
 
-try:
+if sys.version_info >= (3, 11):
     import tomllib
-except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
-    import tomli as tomllib  # type: ignore[no-redef]
+else:  # pragma: no cover - Python 3.10 fallback
+    import tomli as tomllib  # pyright: ignore[reportMissingImports]
 
 # ansible-vault writes scratch dirs under ~/.ansible — keep that out of $HOME
 # (and out of read-only sandboxes) by pointing DEFAULT_LOCAL_TMP at /tmp.
