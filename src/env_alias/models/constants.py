@@ -21,6 +21,7 @@ class ParserType(str, Enum):
     """Content parser types."""
 
     NONE = "none"
+    TEXT = "text"
     YAML = "yaml"
     YML = "yml"
     JSON = "json"

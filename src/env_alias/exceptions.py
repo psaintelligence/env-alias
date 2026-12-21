@@ -18,3 +18,10 @@ class EnvAliasBaseException(Exception):
 
 class EnvAliasException(EnvAliasBaseException):
     pass
+
+
+class EnvAliasPolicyException(EnvAliasException):
+    """Raised when a security policy flag (e.g. ``--no-exec``) forbids an action.
+
+    Kept distinct so ``optional: true`` / ``default:`` never silently swallow it.
+    """

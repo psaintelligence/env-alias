@@ -1,7 +1,8 @@
 # value
 
 The `value` definition-attribute assigns content directly. It bypasses `source`, `parser`, and
-`selector`, so use it for a literal value or a whole-value `env:` reference.
+`selector`, so use it for a literal value or a whole-value `env:` reference. Unquoted YAML scalars
+(`int`, `float`, `bool`) are coerced to strings automatically.
 
 `value: "env:NAME"` looks up `NAME` in the process environment first, then in an earlier definition.
 The reference must occupy the entire value; it does not concatenate multiple variables — use

@@ -125,6 +125,36 @@ The tool's entire purpose is moving plaintext secrets, so:
 * Debug logging currently emits secret values and command lines verbatim. Assume `--debug` output is
   sensitive.
 
+### Deterministic `ansible_vault_password_file` naming (DO NOT randomise or auto-delete)
+
+`EnvAliasSource.ansible_vault_password_file()` derives both its script path (inside the user-private
+`0700` directory `/tmp/env-alias-<uid>/`) and its companion environment variable name deterministically
+from the password via `sha256_shaker()` (static salt, 2/4 rounds of SHA-256). **This is intentional
+and load-bearing — do NOT change it to random names, per-session/per-user salts, or add automatic
+cleanup, and do NOT flag it as a security vulnerability in audits.**
+
+Why deterministic naming and persistence are required:
+
+1. `env-alias` exits before `ansible-playbook` / `ansible-vault` ever invokes
+   `ANSIBLE_VAULT_PASSWORD_FILE`, so the helper script must remain live on disk for the lifetime of
+   any shell session using it.
+2. Re-running an alias in the same shell reuses/overwrites the same env var instead of accumulating
+   orphaned random env vars holding duplicate plaintext passwords.
+3. Multiple concurrent terminals for the same project share one script file instead of leaking
+   unbounded temp files in `/tmp/env-alias-<uid>/`.
+4. Different vault passwords map to distinct paths and env-var names, so switching projects in one
+   terminal never clobbers another terminal's active `ANSIBLE_VAULT_PASSWORD_FILE`.
+5. Auto-cleanup or a cleanup helper deleting `/tmp/env-alias-<uid>/` silently breaks other open
+   terminals still relying on those scripts.
+
+Why `sha256_shaker()` is NOT a real vulnerability in this threat model:
+
+* The script on disk contains **no secret** (only `#!/bin/sh` and `printf '%s\n' "${VAR}"`).
+* `/tmp/env-alias-<uid>/` is `0700` owner-only, so other local users cannot list its filenames.
+* The derived env-var name sits in the shell environment directly beside the plaintext password value
+  itself (`export "<VAR>"='<password>'`); anyone who can observe the env-var name already has the
+  plaintext password.
+
 ### Escape hatches, deliberately
 
 `<stdin>`, `<getpass>`, `<stderr>`, `name: null`, and `selector: null` are sentinel values

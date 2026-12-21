@@ -138,17 +138,40 @@ smoke-wheel: clean build
 	&& $$tmpdir/venv/bin/env-alias --generator $$tmpdir/def.yml \
 	&& echo "-> generator run OK"
 
+# Bump helper (pure stdlib — avoids pulling in hatch solely for version bumps)
+define BUMP_SCRIPT
+import pathlib, re, sys
+part = sys.argv[1]
+path = pathlib.Path("src/env_alias/__init__.py")
+text = path.read_text(encoding="utf-8")
+m = re.search(r'^__version__\s*=\s*"(\d+)\.(\d+)\.(\d+)"', text, re.M)
+assert m, "__version__ not found"
+major, minor, patch = map(int, m.groups())
+old = f"{major}.{minor}.{patch}"
+if part == "major":
+    new = f"{major + 1}.0.0"
+elif part == "minor":
+    new = f"{major}.{minor + 1}.0"
+elif part == "patch":
+    new = f"{major}.{minor}.{patch + 1}"
+else:
+    raise SystemExit(f"unknown bump part: {part}")
+path.write_text(text[:m.start()] + f'__version__ = "{new}"' + text[m.end():], encoding="utf-8")
+print(f"Old: {old}\nNew: {new}")
+endef
+export BUMP_SCRIPT
+
 # Bump the patch version number (e.g. 0.1.0 -> 0.1.1)
 bump-patch:
-	$(UV) run --group dev hatch version patch
+	@python3 -c "$$BUMP_SCRIPT" patch
 
 # Bump the minor version number (e.g. 0.1.0 -> 0.2.0)
 bump-minor:
-	$(UV) run --group dev hatch version minor
+	@python3 -c "$$BUMP_SCRIPT" minor
 
 # Bump the major version number (e.g. 0.1.0 -> 1.0.0)
 bump-major:
-	$(UV) run --group dev hatch version major
+	@python3 -c "$$BUMP_SCRIPT" major
 
 # Clean build/test/cache artifacts. Scoped finds never touch _dev/ or .git.
 clean:

@@ -1,0 +1,35 @@
+release-date = "2026-12-21"
+
+# env-alias 0.11.0 — KeePass batching, --safe-alias, --unset, --no-exec, SSRF guards,
+# escaped/list selectors, parser: text, default/optional, scalar coercion, thread-safe redaction,
+# hatch removal, CI security/macOS workflows, and stricter typing
+
+[[entries]]
+id = "d4e7f0a1-8b2c-4d3e-9f5a-6b7c8d9e1101"
+type = "feature"
+description = "Per-run KeePass batching via `keepassxc-cli export --format xml` when >=2 entries reference KeePass (excluding Recycle Bin and `<History>`, falling back to `show` for `{REF:...}` or missing entries)."
+author = "ndejong@psaintelligence.com"
+
+[[entries]]
+id = "e5f8a1b2-9c3d-4e4f-8a6b-7c8d9e0f1102"
+type = "feature"
+description = "Added `--safe-alias` (preserves non-zero exit codes in Bash/Zsh/Fish aliases without leaking helpers), `--unset` (emits `unset` / `set -e` teardown commands), `--no-exec` (policy flag refusing `exec` that `optional`/`default` cannot bypass), `--https-only`, and `--block-private-ips`."
+author = "ndejong@psaintelligence.com"
+
+[[entries]]
+id = "f6a9b2c3-0d4e-4f5a-9b7c-8d9e0f1a1103"
+type = "feature"
+description = "Added escaped and list-form selectors (for keys/sections containing `.`, `/`, `[`, `]`), explicit `parser: text`, `default` and `optional` attributes, YAML scalar coercion for `value` and `default`, argv-list `exec` (`shell=False`), and `exec_timeout`."
+author = "ndejong@psaintelligence.com"
+
+[[entries]]
+id = "a7b0c3d4-1e5f-4a6b-8c8d-9e0f1a2b1104"
+type = "fix"
+description = "Made `update_env_replacement_attributes()` immutable via `model_copy(update=...)` and scoped secret redaction per `EnvAliasGenerator` instance with `contextvars` for thread-safe library embedding."
+author = "ndejong@psaintelligence.com"
+
+[[entries]]
+id = "b8c1d4e5-2f6a-4b7c-9d9e-0f1a2b3c1105"
+type = "chore"
+description = "Removed heavy `hatch` dev dependency (shrinking `uv.lock` from 68 to 22 packages) with a stdlib `Makefile` bump helper, removed all 7 `basedpyright` `report* = \"none\"` overrides, added `.github/workflows/security.yml` (OSV-Scanner, CodeQL, OSSF Scorecard) and macOS CI job, added root `CHANGELOG.md` and `docs/docs/changelog.md`, added `Copyright 2026 PSA Intelligence Pte Ltd` to `LICENSE`, and added comprehensive tests."
+author = "ndejong@psaintelligence.com"

@@ -22,8 +22,10 @@ fetched lazily, on demand, when you invoke the alias, so secrets are never loade
 * **Content formats:** JSON, YAML, TOML, dotenv (`.env`), INI, and plaintext.
 * **Selectors:** dot, slash, and bracket paths for JSON/YAML/TOML; exact key names for dotenv; `<section>.<option>` for INI; line numbers for plaintext.
 * **Shell targets:** Bash/Zsh (default) and Fish (`--shell fish`).
-* **Ephemeral execution:** `--run <file.yml>... -- <command>` injects exported variables into a single child command without exporting them to your interactive shell.
+* **Ephemeral execution & teardown:** `--run <file.yml>... -- <command>` injects exported variables into a single child command without exporting them to your interactive shell; `--unset <file.yml>...` emits `unset` / `set -e` statements.
 * **Static validation & inspection:** `--check <file.yml>...` validates definitions without fetching secrets or running `exec`; `--list <file.yml>...` inspects variable names and source types.
+* **Safety & policy flags:** `--safe-alias` preserves non-zero exit codes in aliases; `--no-exec` refuses `exec` entries; `--https-only` and `--block-private-ips` harden remote URL fetches.
+* **Per-run caching & fallbacks:** repeatable sources (and multi-entry KeePass `.kdbx` files) are fetched/unlocked once per run; `default` and `optional: true` handle missing optional values cleanly.
 * **Ansible Vault Password File helper:** generates the executable password-file arrangement Ansible expects.
 * **`env:NAME` references & `template`:** reuse one whole value with `env:NAME`, or compose multiple variables safely with `template: "...{VAR}..."`.
 * **Internal-only values:** `name: null` suppresses normal export to the calling shell while retaining the value for later definitions in the same run.
@@ -103,8 +105,14 @@ source <(env-alias '~/.config/env-alias/env-*.yml')
 # Fish shell (~/.config/fish/config.fish)
 env-alias --shell fish '~/.config/env-alias/env-*.yml' | source
 
-# Run a single command with ephemeral secrets (nothing exported to your shell)
-env-alias --run ~/projects/awesome/env-awesome-vars.yml -- terraform plan
+# Run a single command with ephemeral secrets (nothing exported to your shell; globs supported)
+env-alias --run '~/.config/env-alias/env-prod*.yml' -- terraform plan
+
+# Preserve non-zero exit codes in Bash/Zsh aliases and disable exec
+source <(env-alias --safe-alias --no-exec '~/.config/env-alias/env-*.yml')
+
+# Tear down exported variables when finished
+source <(env-alias --unset ~/projects/awesome/env-awesome-vars.yml)
 
 # Validate or inspect definitions without fetching secrets or running exec
 env-alias --check '~/.config/env-alias/env-*.yml'

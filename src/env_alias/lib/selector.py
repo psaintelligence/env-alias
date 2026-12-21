@@ -27,11 +27,11 @@ class EnvAliasSelector:
         return lines[s - 1]
 
     @staticmethod
-    def ini_content(content: str, selector_path: str | None) -> str:
+    def ini_content(content: str, selector_path: str | list[str] | None) -> str:
         if not selector_path:
             raise EnvAliasException("Selector not provided; must define a 'selector' for 'ini' parsing.")
 
-        selector_paths = EnvAliasSelector.__parse_selector_path(selector_path).split(".")
+        selector_paths = EnvAliasSelector._split_selector_path(selector_path)
 
         if len(selector_paths) != 2:
             raise EnvAliasException('Selector path for INI content must be in the form "<section>.<option>" only.')
@@ -53,11 +53,11 @@ class EnvAliasSelector:
             raise EnvAliasException('Unable to locate "<section>.<option>" in INI content provided.', detail=e) from e
 
     @staticmethod
-    def json_content(content: str, selector_path: str | None) -> str:
+    def json_content(content: str, selector_path: str | list[str] | None) -> str:
         if not selector_path:
             raise EnvAliasException("Selector not provided; must define a 'selector' for 'json' parsing.")
 
-        selector_paths = EnvAliasSelector.__parse_selector_path(selector_path)
+        segments = EnvAliasSelector._split_selector_path(selector_path)
 
         try:
             data = json.loads(content)
@@ -65,18 +65,18 @@ class EnvAliasSelector:
             raise EnvAliasException("Unable to parse and load the JSON content data provided.", detail=e) from e
 
         try:
-            return EnvAliasSelector.__data_select(data, selector_paths)
+            return EnvAliasSelector.__data_select_segments(data, segments)
         except EnvAliasException:
             raise
         except Exception as e:
             raise EnvAliasException("Unable to find data at supplied path in JSON content.", detail=e) from e
 
     @staticmethod
-    def yaml_content(content: str, selector_path: str | None) -> str:
+    def yaml_content(content: str, selector_path: str | list[str] | None) -> str:
         if not selector_path:
             raise EnvAliasException("Selector not provided; must define a 'selector' for 'yaml' parsing.")
 
-        selector_paths = EnvAliasSelector.__parse_selector_path(selector_path)
+        segments = EnvAliasSelector._split_selector_path(selector_path)
 
         try:
             data = yaml.safe_load(content)
@@ -84,18 +84,18 @@ class EnvAliasSelector:
             raise EnvAliasException("Unable to parse and load the YAML content data provided.", detail=e) from e
 
         try:
-            return EnvAliasSelector.__data_select(data, selector_paths)
+            return EnvAliasSelector.__data_select_segments(data, segments)
         except EnvAliasException:
             raise
         except Exception as e:
             raise EnvAliasException("Unable to find data at supplied path in YAML content.", detail=e) from e
 
     @staticmethod
-    def toml_content(content: str, selector_path: str | None) -> str:
+    def toml_content(content: str, selector_path: str | list[str] | None) -> str:
         if not selector_path:
             raise EnvAliasException("Selector not provided; must define a 'selector' for 'toml' parsing.")
 
-        selector_paths = EnvAliasSelector.__parse_selector_path(selector_path)
+        segments = EnvAliasSelector._split_selector_path(selector_path)
 
         try:
             data = tomllib.loads(content)
@@ -103,21 +103,28 @@ class EnvAliasSelector:
             raise EnvAliasException("Unable to parse and load the TOML content data provided.", detail=e) from e
 
         try:
-            return EnvAliasSelector.__data_select(data, selector_paths)
+            return EnvAliasSelector.__data_select_segments(data, segments)
         except EnvAliasException:
             raise
         except Exception as e:
             raise EnvAliasException("Unable to find data at supplied path in TOML content.", detail=e) from e
 
     @staticmethod
-    def dotenv_content(content: str, selector_path: str | None) -> str:
+    def dotenv_content(content: str, selector_path: str | list[str] | None) -> str:
         if not selector_path:
             raise EnvAliasException("Selector not provided; must define a 'selector' for 'dotenv' parsing.")
 
+        if isinstance(selector_path, list):
+            if len(selector_path) != 1:
+                raise EnvAliasException("List 'selector' for 'dotenv' parsing must contain exactly one key.")
+            key = selector_path[0]
+        else:
+            key = selector_path
+
         parsed = EnvAliasSelector._parse_dotenv(content)
-        if selector_path not in parsed:
-            raise EnvAliasException(f"Unable to locate key {selector_path!r} in dotenv content provided.")
-        return parsed[selector_path]
+        if key not in parsed:
+            raise EnvAliasException(f"Unable to locate key {key!r} in dotenv content provided.")
+        return parsed[key]
 
     @staticmethod
     def _parse_dotenv(content: str) -> dict[str, str]:
@@ -192,9 +199,43 @@ class EnvAliasSelector:
         return result
 
     @staticmethod
-    def __data_select(root: Any, path: str, sep: str = ".") -> str:
+    def _split_selector_path(selector_path: str | list[str]) -> list[str]:
+        """Split *selector_path* into segments, honouring list-form and backslash escapes.
+
+        Unescaped ``.``, ``/``, ``[``, and ``]`` act as separators (matching legacy
+        normalisation). Prefix any of those characters or ``\\`` with ``\\`` to
+        keep it literal inside a segment (e.g. ``a\\.b.c`` -> ``['a.b', 'c']``).
+        """
+        if isinstance(selector_path, list):
+            return list(selector_path)
+
+        segments: list[str] = []
+        buf: list[str] = []
+        i = 0
+        length = len(selector_path)
+        separators = {".", "/", "[", "]"}
+        while i < length:
+            ch = selector_path[i]
+            if ch == "\\" and i + 1 < length and selector_path[i + 1] in separators | {"\\"}:
+                buf.append(selector_path[i + 1])
+                i += 2
+                continue
+            if ch in separators:
+                if buf:
+                    segments.append("".join(buf))
+                    buf.clear()
+                i += 1
+                continue
+            buf.append(ch)
+            i += 1
+        if buf:
+            segments.append("".join(buf))
+        return segments
+
+    @staticmethod
+    def __data_select_segments(root: Any, segments: list[str]) -> str:
         current = root
-        for segment in path.split(sep):
+        for segment in segments:
             if isinstance(current, list):
                 if not (segment.isascii() and segment.isdigit()):
                     raise KeyError(f"List index must be a non-negative integer, got {segment!r}")
@@ -215,12 +256,16 @@ class EnvAliasSelector:
         return str(current)
 
     @staticmethod
+    def __data_select(root: Any, path: str, sep: str = ".") -> str:
+        return EnvAliasSelector.__data_select_segments(root, path.split(sep))
+
+    @staticmethod
     def __parse_selector_path(selector_path: str) -> str:
         normalized = selector_path.replace("/", ".").replace("[", ".").replace("]", ".")
         return re.sub(r"\.+", ".", normalized).strip(".")
 
 
-PARSER_STRATEGIES: dict[ParserType, Callable[[str, str | None], str]] = {
+PARSER_STRATEGIES: dict[ParserType, Callable[[str, str | list[str] | None], str]] = {
     ParserType.INI: EnvAliasSelector.ini_content,
     ParserType.JSON: EnvAliasSelector.json_content,
     ParserType.YAML: EnvAliasSelector.yaml_content,

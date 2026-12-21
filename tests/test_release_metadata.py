@@ -17,9 +17,12 @@ _DOCS_ATTRS_DIR = _PROJECT_ROOT / "docs" / "docs" / "definition-attributes"
 _USER_ATTR_TO_DOC = {
     "name": "name.md",
     "value": "value.md",
+    "default": "default.md",
+    "optional": "optional.md",
     "template": "template.md",
     "source": "source.md",
     "exec_": "exec.md",
+    "exec_timeout": "exec-timeout.md",
     "parser": "parser.md",
     "selector": "selector.md",
     "value_to": "value-to.md",

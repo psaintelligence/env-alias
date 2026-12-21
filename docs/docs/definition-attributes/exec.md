@@ -1,8 +1,11 @@
 # exec
 
-The `exec` definition-attribute runs a shell command and uses its STDOUT as the definition content.
-Specify `parser` and `selector` when that output is structured. A nonzero exit status aborts generation
-and reports the command's captured error output on STDERR.
+The `exec` definition-attribute runs a command and uses its STDOUT as the definition content.
+Pass a **string** to run via the shell (`shell=True`), or a **list of strings** (argv form) to invoke
+a binary directly with `shell=False`. Specify `parser` and `selector` when that output is structured.
+Use [`exec_timeout`](exec-timeout.md) to override the default 60-second timeout, and pass `--no-exec`
+on the CLI to refuse all `exec` definitions. A nonzero exit status aborts generation and reports the
+command's captured error output on STDERR.
 
 !!! warning "Shell execution — understand the risk"
 

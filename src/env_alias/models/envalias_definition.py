@@ -44,15 +44,18 @@ class EnvAliasDefinition(BaseModel):
 
     name: str
     value: str | None = None
+    default: str | None = None
     template: str | None = None
     source: str | None = None
-    exec_: str | None = Field(None, alias="exec")  # type: ignore[assignment]
+    exec_: str | list[str] | None = Field(None, alias="exec")  # type: ignore[assignment]
+    exec_timeout: float | None = None
 
     parser: str | None = None
-    selector: str | None = None
+    selector: str | list[str] | None = None
     value_to: str | None = None
 
     override: bool = True
+    optional: bool = False
     keepass_password: str | None = None
     ansible_vault_password: str | None = None
     ansible_vault_password_file: bool = False
@@ -64,11 +67,36 @@ class EnvAliasDefinition(BaseModel):
     @field_validator("selector", mode="before")
     @classmethod
     def coerce_selector(cls, v: object) -> object:
+        if isinstance(v, list):
+            if not v:
+                raise ValueError("List 'selector' must be non-empty.")
+            return [item if isinstance(item, str) else str(item) for item in v]
         if v is not None and not isinstance(v, str):
             return str(v)
         return v
 
-    @field_validator("override", "ansible_vault_password_file", "sops", mode="before")
+    @field_validator("value", "default", mode="before")
+    @classmethod
+    def coerce_scalar_value(cls, v: object) -> object:
+        if isinstance(v, (int, float, bool)):
+            return str(v)
+        return v
+
+    @field_validator("exec_")
+    @classmethod
+    def valid_exec(cls, v: str | list[str] | None) -> str | list[str] | None:
+        if isinstance(v, list) and (not v or not all(isinstance(item, str) for item in v) or not v[0]):
+            raise ValueError("List 'exec' must be a non-empty list of strings with a non-empty command.")
+        return v
+
+    @field_validator("exec_timeout")
+    @classmethod
+    def valid_exec_timeout(cls, v: float | None) -> float | None:
+        if v is not None and v <= 0:
+            raise ValueError("'exec_timeout' must be greater than zero.")
+        return v
+
+    @field_validator("override", "optional", "ansible_vault_password_file", "sops", mode="before")
     @classmethod
     def coerce_bool(cls, v: object) -> object:
         if isinstance(v, str):
@@ -175,11 +203,15 @@ class EnvAliasDefinition(BaseModel):
             raise ValueError(
                 f"Cannot combine 'template' with 'keepass_password' or 'ansible_vault_password' {_EXCEPTION_END}"
             )
+        if self.exec_timeout is not None and not self.exec_:
+            raise ValueError(f"Must use 'exec_timeout' with 'exec' {_EXCEPTION_END}")
         if self.keepass_password is not None:
             if not self.source:
                 raise ValueError(f"Must use 'keepass_password' with 'source' {_EXCEPTION_END}")
             if _is_non_file_source(self.source):
                 raise ValueError(f"Cannot use 'keepass_password' with non-file source {self.source!r} {_EXCEPTION_END}")
+            if isinstance(self.selector, list):
+                raise ValueError(f"List 'selector' is not supported for keepass sources {_EXCEPTION_END}")
         if self.ansible_vault_password is not None and not self.ansible_vault_password_file:
             if not self.source:
                 raise ValueError(

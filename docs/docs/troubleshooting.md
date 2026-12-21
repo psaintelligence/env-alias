@@ -58,6 +58,18 @@ source <(env-alias env-a.yml env-b.yml env-c.yml)
 source <(env-alias myalias env-a.yml env-b.yml)
 ```
 
+## `source <(...)` exits 0 even when `env-alias` fails
+
+In Bash/Zsh, `source <(env-alias --generator file.yml)` ignores the exit status of the command inside
+process substitution. Generate your alias with `--safe-alias`:
+
+```shell
+source <(env-alias --safe-alias env-awesome.yml)
+```
+
+`--safe-alias` captures output first, checks the exit code, and returns non-zero without evaluating
+anything on failure.
+
 ## `--debug` shows unexpected/redacted output
 
 `--debug` (or `ENVALIAS_DEBUG=true`) writes verbose diagnostics to **stderr**, including source paths, selectors

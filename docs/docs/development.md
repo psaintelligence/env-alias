@@ -73,7 +73,7 @@ The version is single-sourced from `src/env_alias/__init__.py` (`__version__`), 
 
 1. Run the release checks above.
 2. Bump `__version__` in `src/env_alias/__init__.py` with `make bump-major` / `make bump-minor` /
-   `make bump-patch` (wraps `hatch version`).
+   `make bump-patch` (pure stdlib helper — no `hatch` required).
 3. Commit, then push a `vX.Y.Z` tag. The tag-triggered PyPI workflow verifies that the tag matches
    `__version__`, waits for the reusable test-suite gate (`project-tests.yml`, which runs lint,
    typecheck, `make test`, wheel packaging checks, and wheel smoke-test), builds the distributions with

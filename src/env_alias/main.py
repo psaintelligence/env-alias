@@ -107,8 +107,13 @@ def entrypoint() -> None:
     parser.add_argument("--debug", action="store_true")
     parser.add_argument("--generator", action="store_true")
     parser.add_argument("--run", action="store_true")
+    parser.add_argument("--unset", action="store_true")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--list", action="store_true", dest="list_defs")
+    parser.add_argument("--safe-alias", action="store_true")
+    parser.add_argument("--no-exec", action="store_true")
+    parser.add_argument("--https-only", action="store_true")
+    parser.add_argument("--block-private-ips", action="store_true")
     parser.add_argument("--shell", default=ShellType.BASH.value)
     parser.add_argument("args", nargs="*")
 
@@ -133,9 +138,15 @@ def entrypoint() -> None:
             allowed = ", ".join(s.value for s in ShellType)
             raise EnvAliasException(f"Invalid '--shell' value {args.shell!r}: must be one of {allowed}") from e
 
-        active_modes = sum(bool(flag) for flag in (args.generator, args.run, args.check, args.list_defs))
+        active_modes = sum(bool(flag) for flag in (args.generator, args.run, args.unset, args.check, args.list_defs))
         if active_modes > 1:
-            raise EnvAliasException("Only one of --generator, --run, --check, or --list may be specified.")
+            raise EnvAliasException("Only one of --generator, --run, --unset, --check, or --list may be specified.")
+
+        gen_kwargs = {
+            "allow_exec": not args.no_exec,
+            "https_only": args.https_only,
+            "block_private_ips": args.block_private_ips,
+        }
 
         if args.generator:
             if not args.args:
@@ -145,7 +156,7 @@ def entrypoint() -> None:
             files = _expand_file_args(args.args)
             if not files:
                 return
-            EnvAliasGenerator(config_file=files, shell=shell).generate()
+            EnvAliasGenerator(config_file=files, shell=shell, **gen_kwargs).generate()
             return
 
         if args.run:
@@ -165,9 +176,21 @@ def entrypoint() -> None:
                 raise EnvAliasException(
                     "No definition files matched; refusing to run command with no definitions loaded."
                 )
-            rc = EnvAliasGenerator(config_file=files, shell=shell).run(run_command)
+            rc = EnvAliasGenerator(config_file=files, shell=shell, **gen_kwargs).run(run_command)
             if rc != 0:
                 sys.exit(rc)
+            return
+
+        if args.unset:
+            if not args.args:
+                usage_help(exit_code=0)
+                return
+            from env_alias.lib.generator import EnvAliasGenerator
+
+            files = _expand_file_args(args.args)
+            if not files:
+                return
+            EnvAliasGenerator(config_file=files, shell=shell).unset()
             return
 
         if args.check:
@@ -179,7 +202,7 @@ def entrypoint() -> None:
             files = _expand_file_args(args.args)
             if not files:
                 return
-            ok = EnvAliasGenerator(config_file=files).check()
+            ok = EnvAliasGenerator(config_file=files, **gen_kwargs).check()
             if not ok:
                 sys.exit(1)
             return
@@ -271,18 +294,39 @@ def entrypoint() -> None:
         generator_cmd = "env-alias"
         if args.debug:
             generator_cmd += " --debug"
+        if args.no_exec:
+            generator_cmd += " --no-exec"
+        if args.https_only:
+            generator_cmd += " --https-only"
+        if args.block_private_ips:
+            generator_cmd += " --block-private-ips"
         if shell == ShellType.FISH:
             generator_cmd += " --shell fish"
             for alias_name, filename in entries:
                 fish_file = _fish_single_quote(filename)
-                inner_cmd = f"{generator_cmd} --generator {fish_file} | source"
+                if args.safe_alias:
+                    inner_cmd = (
+                        f"set -l __ea_out ({generator_cmd} --generator {fish_file} | string collect); "
+                        'or return $status; printf "%s\\n" $__ea_out | source'
+                    )
+                else:
+                    inner_cmd = f"{generator_cmd} --generator {fish_file} | source"
                 alias_command = f"alias {alias_name} {_fish_single_quote(inner_cmd)}"
                 logger.debug(alias_command)
                 print(alias_command)
         else:
             for alias_name, filename in entries:
                 quoted_file = _sh_single_quote(filename)
-                rhs = f"source <({generator_cmd} --generator {quoted_file})"
+                if args.safe_alias:
+                    rhs = (
+                        f"__ea_run() {{ local __ea_out __ea_rc; "
+                        f'__ea_out="$({generator_cmd} --generator {quoted_file})"; '
+                        f"__ea_rc=$?; "
+                        f'if [ $__ea_rc -eq 0 ]; then eval "$__ea_out"; __ea_rc=$?; fi; '
+                        f"unset -f __ea_run; return $__ea_rc; }}; __ea_run"
+                    )
+                else:
+                    rhs = f"source <({generator_cmd} --generator {quoted_file})"
 
                 rhs_dq = rhs.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")
                 alias_command = f'alias "{alias_name}"="{rhs_dq}"'
@@ -309,10 +353,23 @@ def usage_help(exit_code: int | None = None) -> None:
     print(f"{__title__} v{__version__}", file=sys.stderr)
     print(file=sys.stderr)
     print("Usage:", file=sys.stderr)
-    print("  env-alias [<alias>] [--debug] [--shell bash|zsh|fish] <definitions.[yml|yaml]>...", file=sys.stderr)
-    print("  env-alias --generator [--debug] [--shell bash|zsh|fish] <definitions.[yml|yaml]>...", file=sys.stderr)
-    print("  env-alias --run [--debug] <definitions.[yml|yaml]>... -- <command> [args...]", file=sys.stderr)
-    print("  env-alias --check <definitions.[yml|yaml]>...", file=sys.stderr)
+    print(
+        "  env-alias [<alias>] [--debug] [--safe-alias] [--no-exec] [--https-only] [--block-private-ips] "
+        "[--shell bash|zsh|fish] <definitions.[yml|yaml]>...",
+        file=sys.stderr,
+    )
+    print(
+        "  env-alias --generator [--debug] [--no-exec] [--https-only] [--block-private-ips] "
+        "[--shell bash|zsh|fish] <definitions.[yml|yaml]>...",
+        file=sys.stderr,
+    )
+    print(
+        "  env-alias --run [--debug] [--no-exec] [--https-only] [--block-private-ips] "
+        "<definitions.[yml|yaml]>... -- <command> [args...]",
+        file=sys.stderr,
+    )
+    print("  env-alias --unset [--shell bash|zsh|fish] <definitions.[yml|yaml]>...", file=sys.stderr)
+    print("  env-alias --check [--no-exec] [--https-only] <definitions.[yml|yaml]>...", file=sys.stderr)
     print("  env-alias --list <definitions.[yml|yaml]>...", file=sys.stderr)
     print("Docs: https://psaintelligence.github.io/env-alias/", file=sys.stderr)
     print(file=sys.stderr)

@@ -1,12 +1,15 @@
 import base64
 import contextlib
+import contextvars
 import getpass
 import hashlib
 import http.client
+import ipaddress
 import os
 import re
 import secrets
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -15,6 +18,7 @@ import textwrap
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -34,14 +38,21 @@ _REMOTE_TIMEOUT_SECONDS = 30
 _REMOTE_MAX_RESPONSE_BYTES = 10 * 1024 * 1024  # 10 MB limit
 _SUBPROCESS_TIMEOUT_SECONDS: float = 60.0
 
-# Secrets registry: populated by the generator so source strategies can redact
-# sensitive material in debug/error output.
+# Secrets registry: module-level fallback for direct helper callers / tests,
+# plus a ContextVar so concurrent EnvAliasGenerator instances isolate redaction.
 _secrets_to_redact: dict[str, str] = {}
+_active_secrets_var: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
+    "env_alias_secrets", default=None
+)
 
 
 def _redact(text: str, secrets_map: dict[str, str] | None = None) -> str:
     """Replace known secret values in *text* with <redacted>, longest-first."""
-    mapping = _secrets_to_redact if secrets_map is None else secrets_map
+    if secrets_map is None:
+        active = _active_secrets_var.get()
+        mapping = active if active is not None else _secrets_to_redact
+    else:
+        mapping = secrets_map
     redacted = text
     for value in sorted((v for v in mapping.values() if v and len(v) > 2), key=len, reverse=True):
         redacted = redacted.replace(value, "<redacted>")
@@ -120,8 +131,125 @@ def _sniff_content_type(name: str, mime: str | None = None) -> ContentType:
     return ContentType.TEXT
 
 
+def _validate_host_not_private(url: str) -> None:
+    """Reject *url* if its hostname resolves to any non-public IP address."""
+    safe_url = _sanitize_url(url)
+    hostname = urllib.parse.urlsplit(url).hostname
+    if not hostname:
+        raise EnvAliasException(f"Rejected remote URL without a hostname: {safe_url!r}")
+    try:
+        addrinfo = socket.getaddrinfo(hostname, None)
+    except OSError as e:
+        raise EnvAliasException(f"Failed to resolve remote host for {safe_url!r}: {e}", detail=e) from e
+
+    for entry in addrinfo:
+        ip_raw = str(entry[4][0]).split("%", 1)[0]
+        try:
+            ip = ipaddress.ip_address(ip_raw)
+        except ValueError:
+            continue
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        ):
+            raise EnvAliasException(f"Rejected remote source resolving to non-public IP address: {safe_url!r}")
+
+
+_KEEPASS_STANDARD_ATTRS = {
+    "username": "UserName",
+    "title": "Title",
+    "password": "Password",
+    "url": "URL",
+    "notes": "Notes",
+}
+
+
+def _parse_keepass_xml(xml_text: str) -> dict[str, dict[str, str]]:
+    """Parse ``keepassxc-cli export --format xml`` output into ``{entry_path: {attr: value}}``.
+
+    Excludes the Recycle Bin group and ``<History>`` elements so only live
+    entries are returned.
+    """
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError as e:
+        raise EnvAliasException("Failed to parse KeePass XML export output.", detail=e) from e
+
+    recycle_uuid_el = root.find("./Meta/RecycleBinUUID")
+    recycle_uuid = (recycle_uuid_el.text or "").strip() if recycle_uuid_el is not None else ""
+    if recycle_uuid == "AAAAAAAAAAAAAAAAAAAAAA==":
+        recycle_uuid = ""
+
+    db_root_group = root.find("./Root/Group")
+    if db_root_group is None:
+        return {}
+
+    entries: dict[str, dict[str, str]] = {}
+
+    def _walk(group: ET.Element, prefix: list[str], is_root: bool = False) -> None:
+        if not is_root and recycle_uuid:
+            uuid_el = group.find("UUID")
+            if uuid_el is not None and (uuid_el.text or "").strip() == recycle_uuid:
+                return
+
+        if is_root:
+            current_prefix = prefix
+        else:
+            name_el = group.find("Name")
+            group_name = (name_el.text or "").strip() if name_el is not None else ""
+            current_prefix = [*prefix, group_name] if group_name else prefix
+
+        for entry in group.findall("Entry"):
+            attrs: dict[str, str] = {}
+            for string_el in entry.findall("String"):
+                key_el = string_el.find("Key")
+                val_el = string_el.find("Value")
+                if key_el is not None and key_el.text is not None:
+                    attrs[key_el.text] = val_el.text if val_el is not None and val_el.text is not None else ""
+            title = attrs.get("Title", "")
+            if title:
+                entry_path = "/".join([*current_prefix, title]).lstrip("/")
+                entries[entry_path] = attrs
+
+        for child_group in group.findall("Group"):
+            _walk(child_group, current_prefix)
+
+    _walk(db_root_group, [], is_root=True)
+    return entries
+
+
+def _lookup_keepass_entry(entries: dict[str, dict[str, str]], keepass_path: str, keepass_attribute: str) -> str | None:
+    """Return an attribute value from parsed KeePass XML, or None to fall back to ``show``."""
+    attrs = entries.get(keepass_path.lstrip("/"))
+    if attrs is None:
+        return None
+    if keepass_attribute in attrs:
+        value = attrs[keepass_attribute]
+    else:
+        canonical = _KEEPASS_STANDARD_ATTRS.get(keepass_attribute.lower())
+        if canonical is None or canonical not in attrs:
+            return None
+        value = attrs[canonical]
+    # Let keepassxc-cli show resolve KeePass field references ({REF:...}).
+    if "{REF:" in value:
+        return None
+    return value
+
+
 class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Validate redirect targets before following them."""
+
+    https_only: bool
+    block_private_ips: bool
+
+    def __init__(self, https_only: bool = False, block_private_ips: bool = False) -> None:
+        super().__init__()
+        self.https_only = https_only
+        self.block_private_ips = block_private_ips
 
     def redirect_request(
         self,
@@ -136,8 +264,12 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         target_lower = target.lower()
         if not target_lower.startswith(("http://", "https://")):
             raise EnvAliasException(f"Rejected redirect to disallowed scheme: {_sanitize_url(target)!r}")
+        if self.https_only and not target_lower.startswith("https://"):
+            raise EnvAliasException(f"Rejected non-HTTPS redirect under '--https-only': {_sanitize_url(target)!r}")
         if req.full_url.lower().startswith("https://") and target_lower.startswith("http://"):
             raise EnvAliasException(f"Rejected insecure HTTPS-to-HTTP redirect: {_sanitize_url(target)!r}")
+        if self.block_private_ips:
+            _validate_host_not_private(target)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -198,18 +330,30 @@ class EnvAliasSource:
         )
 
     @staticmethod
-    def remote(url: str) -> SourcedContent:
+    def remote(
+        url: str,
+        *,
+        https_only: bool = False,
+        block_private_ips: bool = False,
+    ) -> SourcedContent:
         safe_url = _sanitize_url(url)
         logger.debug(f"EnvAliasContent.remote(url={safe_url!r})")
 
         def _validate_scheme(u: str) -> None:
-            if not u.lower().startswith(("http://", "https://")):
+            u_lower = u.lower()
+            if not u_lower.startswith(("http://", "https://")):
                 raise EnvAliasException(f"Rejected URL with disallowed scheme: {_sanitize_url(u)!r}")
+            if https_only and not u_lower.startswith("https://"):
+                raise EnvAliasException(f"Rejected non-HTTPS URL under '--https-only': {_sanitize_url(u)!r}")
 
         _validate_scheme(url)
+        if block_private_ips:
+            _validate_host_not_private(url)
 
         req = urllib.request.Request(url, headers={"User-Agent": f"{__title__.replace(' ', '')}/{__version__}"})
-        opener = urllib.request.build_opener(_SafeRedirectHandler)
+        opener = urllib.request.build_opener(
+            _SafeRedirectHandler(https_only=https_only, block_private_ips=block_private_ips)
+        )
 
         try:
             with opener.open(req, timeout=_REMOTE_TIMEOUT_SECONDS) as res:
@@ -243,17 +387,31 @@ class EnvAliasSource:
         )
 
     @staticmethod
-    def execute(command_line: str) -> SourcedContent:
-        logger.debug(f"EnvAliasContent.execute(command_line={_redact(command_line)!r})")
+    def execute(command_line: str | list[str], timeout: float | None = None) -> SourcedContent:
+        effective_timeout = _SUBPROCESS_TIMEOUT_SECONDS if timeout is None else timeout
+        display_cmd = " ".join(command_line) if isinstance(command_line, list) else command_line
+        logger.debug(f"EnvAliasContent.execute(command_line={_redact(display_cmd)!r})")
 
-        sp = subprocess.Popen(command_line, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
-            stdout, stderr = sp.communicate(timeout=_SUBPROCESS_TIMEOUT_SECONDS)
+            sp = subprocess.Popen(
+                command_line,
+                shell=not isinstance(command_line, list),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+        except (FileNotFoundError, PermissionError, OSError) as e:
+            raise EnvAliasException(
+                f"EnvAliasSource.execute failed to launch command: {_redact(str(e))}",
+                detail=_redact(display_cmd),
+            ) from e
+
+        try:
+            stdout, stderr = sp.communicate(timeout=effective_timeout)
         except subprocess.TimeoutExpired as e:
             _terminate_timed_out_proc(sp)
             raise EnvAliasException(
-                f"EnvAliasSource.execute timed out after {_SUBPROCESS_TIMEOUT_SECONDS}s.",
-                detail=_redact(command_line),
+                f"EnvAliasSource.execute timed out after {effective_timeout}s.",
+                detail=_redact(display_cmd),
             ) from e
 
         if sp.returncode != 0:
@@ -262,17 +420,17 @@ class EnvAliasSource:
                 logger.error(f"EnvAliasSource.execute stdout: {_redact(stdout_return)!r}")
             stderr_return = " ".join(stderr.decode("utf-8", errors="replace").split("\n"))[:256].strip()
             raise EnvAliasException(
-                f"EnvAliasSource.execute stderr: {_redact(stderr_return)!r}", detail=_redact(command_line)
+                f"EnvAliasSource.execute stderr: {_redact(stderr_return)!r}", detail=_redact(display_cmd)
             )
 
         try:
             content = stdout.decode("utf-8").rstrip("\n")
         except UnicodeDecodeError as e:
             raise EnvAliasException(
-                "EnvAliasSource.execute produced non-UTF-8 output.", detail=_redact(command_line)
+                "EnvAliasSource.execute produced non-UTF-8 output.", detail=_redact(display_cmd)
             ) from e
         return SourcedContent(
-            source=command_line, source_method=SourceMethod.EXECUTE, content=content, content_type=ContentType.TEXT
+            source=display_cmd, source_method=SourceMethod.EXECUTE, content=content, content_type=ContentType.TEXT
         )
 
     @staticmethod
@@ -362,6 +520,39 @@ class EnvAliasSource:
             content=content,
             content_type=ContentType.TEXT,
         )
+
+    @staticmethod
+    def keepass_export(filename: Path, password: str) -> dict[str, dict[str, str]]:
+        """Unlock a KeePass database once and export all live entries as a lookup dict."""
+        safe_name = _redact(str(filename))
+        logger.debug(f"EnvAliasSource.keepass_export(filename={safe_name}, password=<password>)")
+
+        keepassxc_cli = shutil.which("keepassxc-cli")
+        if not keepassxc_cli:
+            raise EnvAliasException("Unable to locate required binary 'keepassxc-cli', is it installed?")
+
+        filename = Path(os.path.expanduser(filename))
+        if not os.path.isfile(filename):
+            raise EnvAliasException(f"Unable to locate file {_redact(str(filename))!r}")
+
+        command = [keepassxc_cli, "export", "--quiet", "--format", "xml", "--", str(filename)]
+        returncode, stdout, stderr = EnvAliasSource._keepass_run(command=command, password=password)
+
+        if returncode != 0:
+            stderr_return = " ".join(stderr.decode("utf-8", errors="replace").split("\n"))[:256].strip()
+            raise EnvAliasException(
+                f"EnvAliasSource.keepass stderr: {_redact(stderr_return)!r}",
+                detail=_redact(" ".join(command)),
+            )
+
+        try:
+            xml_text = stdout.decode("utf-8")
+        except UnicodeDecodeError as e:
+            raise EnvAliasException(
+                "EnvAliasSource.keepass produced non-UTF-8 output.",
+                detail=_redact(" ".join(command)),
+            ) from e
+        return _parse_keepass_xml(xml_text)
 
     @staticmethod
     def _keepass_run(command: list[str], password: str) -> tuple[int, bytes, bytes]:
@@ -670,7 +861,7 @@ SOURCE_STRATEGIES: list[SourceStrategy] = [
         fetch=lambda d: EnvAliasSource.keepass(
             filename=Path(d.source or ""),
             password=d.keepass_password or "",
-            selector=d.selector,
+            selector=d.selector if isinstance(d.selector, str) else None,
         ),
     ),
     SourceStrategy(
@@ -716,6 +907,6 @@ SOURCE_STRATEGIES: list[SourceStrategy] = [
     SourceStrategy(
         name="exec",
         matches=lambda d: bool(d.exec_),
-        fetch=lambda d: EnvAliasSource.execute(command_line=d.exec_ or ""),
+        fetch=lambda d: EnvAliasSource.execute(command_line=d.exec_ or "", timeout=d.exec_timeout),
     ),
 ]

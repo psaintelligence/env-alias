@@ -5,7 +5,7 @@
 from os import getenv
 
 __title__ = "Env Alias"
-__version__ = "0.10.4"
+__version__ = "0.11.0"
 
 LOGGER_LEVEL = "info"
 if getenv("ENVALIAS_DEBUG", "").lower().startswith(("true", "yes", "enable", "on")):

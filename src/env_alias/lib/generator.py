@@ -6,15 +6,24 @@ import subprocess
 import sys
 import urllib.parse
 from pathlib import Path
+from typing import Any
 
 from .. import DEFINITIONS_ROOT, LOGGER_LEVEL, LOGGER_NAME
-from ..exceptions import EnvAliasException
+from ..exceptions import EnvAliasException, EnvAliasPolicyException
 from ..lib.definitions import EnvAliasDefinitions
 from ..lib.logger import logger_get
 from ..lib.quoting import fish_single_quote as _fish_single_quote
 from ..lib.quoting import sh_single_quote as _sh_single_quote
 from ..lib.selector import PARSER_STRATEGIES, EnvAliasSelector
-from ..lib.source import SOURCE_STRATEGIES, _redact, _secrets_to_redact, _sniff_content_type
+from ..lib.source import (
+    SOURCE_STRATEGIES,
+    EnvAliasSource,
+    _active_secrets_var,
+    _lookup_keepass_entry,
+    _redact,
+    _secrets_to_redact,
+    _sniff_content_type,
+)
 from ..models.constants import ContentType, ParserType, SelectorType, ShellType, SourceMethod, ValueTo
 from ..models.envalias_definition import TEMPLATE_TOKEN_RE, EnvAliasDefinition, extract_template_placeholders
 from ..models.sourced_content import SourcedContent
@@ -30,10 +39,18 @@ _CONTENT_TO_PARSER: dict[ContentType, ParserType] = {
     ContentType.YAML: ParserType.YAML,
     ContentType.TOML: ParserType.TOML,
     ContentType.DOTENV: ParserType.DOTENV,
-    ContentType.TEXT: ParserType.NONE,
+    ContentType.TEXT: ParserType.TEXT,
 }
 
-_ENV_REPLACEMENT_ATTRS = ("value", "source", "parser", "selector", "keepass_password", "ansible_vault_password")
+_ENV_REPLACEMENT_ATTRS = (
+    "value",
+    "default",
+    "source",
+    "parser",
+    "selector",
+    "keepass_password",
+    "ansible_vault_password",
+)
 
 
 _STRUCTURED_PARSERS = frozenset(
@@ -48,21 +65,22 @@ _STRUCTURED_PARSERS = frozenset(
 )
 
 
-def _source_cache_key(strategy_name: str, definition: EnvAliasDefinition) -> tuple[str, ...] | None:
+def _source_cache_key(
+    strategy_name: str,
+    definition: EnvAliasDefinition,
+    *,
+    https_only: bool = False,
+    block_private_ips: bool = False,
+) -> tuple[str, ...] | None:
     """Return a per-run cache key for repeatable sources, or None to bypass caching."""
     if strategy_name in ("local", "sops"):
         return (strategy_name, str(Path(os.path.expanduser(definition.source or "")).resolve()))
     if strategy_name == "remote":
-        return ("remote", definition.source or "")
+        return ("remote", definition.source or "", str(https_only), str(block_private_ips))
     if strategy_name == "ansible_vault":
         pw_digest = hashlib.sha256((definition.ansible_vault_password or "").encode("utf-8")).hexdigest()
         return ("ansible_vault", str(Path(os.path.expanduser(definition.source or "")).resolve()), pw_digest)
     return None
-
-
-def _normalize_selector_path(selector_path: str) -> str:
-    normalized = selector_path.replace("/", ".").replace("[", ".").replace("]", ".")
-    return re.sub(r"\.+", ".", normalized).strip(".")
 
 
 def _describe_source(definition: EnvAliasDefinition) -> str:
@@ -75,6 +93,8 @@ def _describe_source(definition: EnvAliasDefinition) -> str:
         if strategy.matches(definition):
             if strategy.name == "local" and definition.source and definition.source.startswith("env:"):
                 return "local (env:)"
+            if strategy.name == "exec" and isinstance(definition.exec_, list):
+                return "exec (argv)"
             return strategy.name
     return "unknown"
 
@@ -84,9 +104,23 @@ class EnvAliasGenerator:
     values_generated: dict[str, str]
     source_map: dict[str, str]
     shell: ShellType
+    allow_exec: bool
+    https_only: bool
+    block_private_ips: bool
     _source_cache: dict[tuple[str, ...], SourcedContent] | None
+    _keepass_cache: dict[tuple[str, str], dict[str, dict[str, str]]] | None
+    _keepass_batch_enabled: bool
+    _secrets_to_redact: dict[str, str]
 
-    def __init__(self, config_file: Path | list[Path], shell: ShellType = ShellType.BASH):
+    def __init__(
+        self,
+        config_file: Path | list[Path],
+        shell: ShellType = ShellType.BASH,
+        *,
+        allow_exec: bool = True,
+        https_only: bool = False,
+        block_private_ips: bool = False,
+    ):
         if isinstance(config_file, Path):
             self.definitions_files = [config_file]
         else:
@@ -94,13 +128,22 @@ class EnvAliasGenerator:
         self.values_generated = {}
         self.source_map = {}
         self.shell = shell
+        self.allow_exec = allow_exec
+        self.https_only = https_only
+        self.block_private_ips = block_private_ips
         self._source_cache = None
+        self._keepass_cache = None
+        self._keepass_batch_enabled = False
+        self._secrets_to_redact = {}
 
     def generate(self) -> None:
         logger.debug("EnvAliasGenerator.generate()")
         base_env = os.environ.copy()
-        _secrets_to_redact.clear()
+        self._secrets_to_redact.clear()
+        token = _active_secrets_var.set(self._secrets_to_redact)
         self._source_cache = {}
+        self._keepass_cache = {}
+        self._keepass_batch_enabled = False
 
         try:
             # All-or-nothing output across all files: buffer every export line
@@ -116,6 +159,12 @@ class EnvAliasGenerator:
             if self._source_cache is not None:
                 self._source_cache.clear()
             self._source_cache = None
+            if self._keepass_cache is not None:
+                self._keepass_cache.clear()
+            self._keepass_cache = None
+            self._keepass_batch_enabled = False
+            self._secrets_to_redact.clear()
+            _active_secrets_var.reset(token)
             os.environ.clear()
             os.environ.update(base_env)
             _secrets_to_redact.clear()
@@ -127,8 +176,11 @@ class EnvAliasGenerator:
             raise EnvAliasException("A command is required after '--'.")
 
         base_env = os.environ.copy()
-        _secrets_to_redact.clear()
+        self._secrets_to_redact.clear()
+        token = _active_secrets_var.set(self._secrets_to_redact)
         self._source_cache = {}
+        self._keepass_cache = {}
+        self._keepass_batch_enabled = False
         try:
             exports: list[tuple[str, str]] = []
             for config_file in self.definitions_files:
@@ -137,6 +189,12 @@ class EnvAliasGenerator:
             if self._source_cache is not None:
                 self._source_cache.clear()
             self._source_cache = None
+            if self._keepass_cache is not None:
+                self._keepass_cache.clear()
+            self._keepass_cache = None
+            self._keepass_batch_enabled = False
+            self._secrets_to_redact.clear()
+            _active_secrets_var.reset(token)
             os.environ.clear()
             os.environ.update(base_env)
             _secrets_to_redact.clear()
@@ -147,6 +205,43 @@ class EnvAliasGenerator:
         except (FileNotFoundError, PermissionError, OSError) as e:
             raise EnvAliasException(f"Unable to execute command {command[0]!r}: {e}", detail=e) from e
         return result.returncode
+
+    def unset(self) -> None:
+        """Emit shell unset statements for all exported variables defined in the files."""
+        logger.debug("EnvAliasGenerator.unset()")
+        names: list[str] = []
+        seen: set[str] = set()
+        has_vault_pw_file = False
+
+        for config_file in self.definitions_files:
+            definitions = EnvAliasDefinitions(definitions_root=DEFINITIONS_ROOT).load_definitions(config_file)
+            if not definitions:
+                raise EnvAliasException(f"Empty or malformed {config_file=}")
+            for definition in definitions:
+                if definition.is_internal_only or definition.selector == SelectorType.NONE:
+                    continue
+                if definition.ansible_vault_password_file:
+                    has_vault_pw_file = True
+                if definition.name not in seen:
+                    seen.add(definition.name)
+                    names.append(definition.name)
+
+        if has_vault_pw_file:
+            logger.info(
+                "Note: ansible_vault_password_file derives a password-dependent helper variable name "
+                "that must be unset manually if needed."
+            )
+
+        target_shell = getattr(self, "shell", ShellType.BASH)
+        for name in names:
+            if not _ENV_NAME_RE.fullmatch(name):
+                raise EnvAliasException(
+                    f"Invalid environment variable name {name!r}: must match ^[A-Za-z_][A-Za-z0-9_]*$"
+                )
+            if target_shell == ShellType.FISH:
+                print(f" set -e {name}", file=sys.stdout)
+            else:
+                print(f' unset "{name}"', file=sys.stdout)
 
     def check(self) -> bool:
         """Statically validate definition files without fetching secrets or running commands.
@@ -184,8 +279,8 @@ class EnvAliasGenerator:
 
                 for attr_name in _ENV_REPLACEMENT_ATTRS:
                     attr_value = getattr(definition, attr_name)
-                    if attr_value and str(attr_value).startswith("env:"):
-                        ref_name = str(attr_value)[4:]
+                    if isinstance(attr_value, str) and attr_value.startswith("env:"):
+                        ref_name = attr_value[4:]
                         if not ref_name:
                             logger.error(f"{config_file}: {definition.name!r} has empty 'env:' in {attr_name!r}.")
                             file_errors += 1
@@ -203,6 +298,14 @@ class EnvAliasGenerator:
                                 "which is not defined earlier or currently set in the environment."
                             )
                             file_warnings += 1
+
+                if not self.allow_exec and definition.exec_:
+                    logger.error(f"{config_file}: {definition.name!r} uses 'exec', which is disabled by '--no-exec'.")
+                    file_errors += 1
+
+                if self.https_only and definition.source and definition.source.lower().startswith("http://"):
+                    logger.error(f"{config_file}: {definition.name!r} uses non-HTTPS URL rejected by '--https-only'.")
+                    file_errors += 1
 
                 if definition.template is not None:
                     for ref_name in extract_template_placeholders(definition.template):
@@ -248,7 +351,9 @@ class EnvAliasGenerator:
                 # Static parser/selector validation (offline; no secret reads or exec)
                 if definition.keepass_password is not None:
                     sel = definition.selector
-                    if sel is None or (not sel.startswith("env:") and (":" not in sel or not all(sel.rsplit(":", 1)))):
+                    if not isinstance(sel, str) or (
+                        not sel.startswith("env:") and (":" not in sel or not all(sel.rsplit(":", 1)))
+                    ):
                         logger.error(
                             f"{config_file}: {definition.name!r} has malformed keepass selector {sel!r}: "
                             "expected '<entry-path>:<attribute>'."
@@ -260,7 +365,7 @@ class EnvAliasGenerator:
                     and not definition.ansible_vault_password_file
                     and definition.source not in ("<stdin>", "<getpass>")
                     and not (definition.parser and definition.parser.startswith("env:"))
-                    and not (definition.selector and definition.selector.startswith("env:"))
+                    and not (isinstance(definition.selector, str) and definition.selector.startswith("env:"))
                 ):
                     explicit_parser = ParserType(definition.parser.lower()) if definition.parser else None
                     if explicit_parser != ParserType.NONE:
@@ -293,26 +398,42 @@ class EnvAliasGenerator:
                                 )
                                 file_errors += 1
                             elif effective_parser == ParserType.INI and definition.selector != SelectorType.NONE:
-                                norm_sel = _normalize_selector_path(definition.selector)
-                                if len(norm_sel.split(".")) != 2:
+                                ini_parts = EnvAliasSelector._split_selector_path(definition.selector)
+                                if len(ini_parts) != 2:
                                     logger.error(
                                         f"{config_file}: {definition.name!r} INI selector {definition.selector!r} "
                                         "must be in the form '<section>.<option>'."
                                     )
                                     file_errors += 1
+                            elif (
+                                effective_parser == ParserType.DOTENV
+                                and isinstance(definition.selector, list)
+                                and len(definition.selector) != 1
+                            ):
+                                logger.error(
+                                    f"{config_file}: {definition.name!r} list selector for 'dotenv' "
+                                    "must contain exactly one key."
+                                )
+                                file_errors += 1
                         elif (
                             definition.selector is not None
                             and definition.selector != SelectorType.NONE
                             and not (definition.source and definition.source.startswith("env:"))
                             and not (is_remote and explicit_parser is None)
                         ):
-                            sel_str = str(definition.selector)
-                            if not (sel_str.isascii() and sel_str.isdigit() and int(sel_str) >= 1):
+                            if isinstance(definition.selector, list):
                                 logger.error(
-                                    f"{config_file}: {definition.name!r} plaintext selector {sel_str!r} "
-                                    "must be a positive integer line number."
+                                    f"{config_file}: {definition.name!r} list selector is not supported for plaintext."
                                 )
                                 file_errors += 1
+                            else:
+                                sel_str = str(definition.selector)
+                                if not (sel_str.isascii() and sel_str.isdigit() and int(sel_str) >= 1):
+                                    logger.error(
+                                        f"{config_file}: {definition.name!r} plaintext selector {sel_str!r} "
+                                        "must be a positive integer line number."
+                                    )
+                                    file_errors += 1
 
                 if (
                     definition.source
@@ -368,6 +489,10 @@ class EnvAliasGenerator:
                     parts.append(f"parser={definition.parser}")
                 if definition.override is False:
                     parts.append("override=false")
+                if definition.optional:
+                    parts.append("optional=true")
+                if definition.default is not None:
+                    parts.append("default=<set>")
                 if definition.value_to:
                     parts.append(f"value_to={definition.value_to}")
                 print(f"  {label:<{width}}  {'  '.join(parts)}", file=sys.stderr)
@@ -377,6 +502,10 @@ class EnvAliasGenerator:
         if not definitions:
             raise EnvAliasException(f"Empty or malformed {config_file=}")
 
+        # Enable single-unlock KeePass export batching when >=2 entries use KeePass.
+        if sum(1 for d in definitions if d.keepass_password is not None) >= 2:
+            self._keepass_batch_enabled = True
+
         exports: list[tuple[str, str]] = []
 
         for definition in definitions:
@@ -385,17 +514,38 @@ class EnvAliasGenerator:
                 logger.debug(f"Skipping {definition.name!r} because already set and definition.override=False.")
                 continue
 
-            resolved_definition = self.update_env_replacement_attributes(definition)
-            if resolved_definition.keepass_password:
-                _secrets_to_redact[f"{resolved_definition.name}:keepass_password"] = (
-                    resolved_definition.keepass_password
-                )
-            if resolved_definition.ansible_vault_password:
-                _secrets_to_redact[f"{resolved_definition.name}:ansible_vault_password"] = (
-                    resolved_definition.ansible_vault_password
-                )
-
-            value = self.get_definition_value(definition=resolved_definition)
+            resolved_definition = definition
+            try:
+                resolved_definition = self.update_env_replacement_attributes(definition)
+                if resolved_definition.keepass_password:
+                    self._secrets_to_redact[f"{resolved_definition.name}:keepass_password"] = (
+                        resolved_definition.keepass_password
+                    )
+                if resolved_definition.ansible_vault_password:
+                    self._secrets_to_redact[f"{resolved_definition.name}:ansible_vault_password"] = (
+                        resolved_definition.ansible_vault_password
+                    )
+                value = self.get_definition_value(definition=resolved_definition)
+            except EnvAliasPolicyException:
+                raise
+            except EnvAliasException as exc:
+                if definition.default is not None:
+                    default_val = definition.default
+                    if default_val.startswith("env:"):
+                        try:
+                            default_val = self.get_replacement_env_value(default_val)
+                        except EnvAliasException:
+                            if definition.optional:
+                                logger.warning(f"Skipping optional definition {definition.name!r}: {exc}")
+                                continue
+                            raise
+                    logger.warning(f"Using default value for {definition.name!r}: {exc}")
+                    value = default_val
+                elif definition.optional:
+                    logger.warning(f"Skipping optional definition {definition.name!r}: {exc}")
+                    continue
+                else:
+                    raise
 
             if value is not None:  # NB: not just "if value" because value could be a valid empty string
                 if "\x00" in value:
@@ -403,7 +553,7 @@ class EnvAliasGenerator:
                         f"Value for {definition.name!r} contains a NUL byte, which environment variables cannot hold."
                     )
                 self.values_generated[definition.name] = value
-                _secrets_to_redact[definition.name] = value
+                self._secrets_to_redact[definition.name] = value
                 os.environ[definition.name] = str(value)  # exists at this process and sub-process only
 
                 if definition.value_to:
@@ -423,8 +573,8 @@ class EnvAliasGenerator:
 
                 exports.append((definition.name, value))
 
-                if definition.ansible_vault_password_file:  # special additional output case
-                    exports.append((self.source_map[value], definition.ansible_vault_password or ""))
+                if resolved_definition.ansible_vault_password_file:  # special additional output case
+                    exports.append((self.source_map[value], resolved_definition.ansible_vault_password or ""))
 
         return exports
 
@@ -521,31 +671,84 @@ class EnvAliasGenerator:
         if parser_fn:
             return parser_fn(sourced_content.content, definition.selector)
 
-        selector_str = str(definition.selector) if definition.selector is not None else ""
+        selector = definition.selector
+        if isinstance(selector, list):
+            raise EnvAliasException("List 'selector' is not supported for plaintext content.")
+        selector_str = str(selector) if selector is not None else ""
         if selector_str and not (selector_str.isascii() and selector_str.isdigit()):
             raise EnvAliasException(f"Selector for plaintext content must be number {definition.selector=}")
-        elif definition.selector is None:
-            definition.selector = "1"
+        line_no = 1 if selector is None else int(selector)
 
-        return EnvAliasSelector.text_content(sourced_content.content, selector=int(definition.selector))
+        return EnvAliasSelector.text_content(sourced_content.content, selector=line_no)
 
     def get_content_from_source(self, definition: EnvAliasDefinition) -> SourcedContent:
         cache = getattr(self, "_source_cache", None)
+        kp_cache = getattr(self, "_keepass_cache", None)
+        kp_batch = bool(getattr(self, "_keepass_batch_enabled", False))
+        allow_exec = bool(getattr(self, "allow_exec", True))
+        https_only = bool(getattr(self, "https_only", False))
+        block_private_ips = bool(getattr(self, "block_private_ips", False))
+
         for strategy in SOURCE_STRATEGIES:
             if strategy.matches(definition):
                 if strategy.name == "exec":
+                    if not allow_exec:
+                        raise EnvAliasPolicyException(
+                            f"Execution of 'exec' is disabled by '--no-exec' (definition {definition.name!r})."
+                        )
                     sourced_content = strategy.fetch(definition)
                     # An exec command may mutate files on disk; drop cached sources.
                     if cache is not None:
                         cache.clear()
+                    if kp_cache is not None:
+                        kp_cache.clear()
                     return sourced_content
 
-                cache_key = _source_cache_key(strategy.name, definition) if cache is not None else None
+                if (
+                    strategy.name == "keepass"
+                    and kp_cache is not None
+                    and kp_batch
+                    and isinstance(definition.selector, str)
+                    and ":" in definition.selector
+                ):
+                    kp_path, kp_attr = definition.selector.rsplit(":", 1)
+                    if kp_path and kp_attr:
+                        db_path = Path(os.path.expanduser(definition.source or ""))
+                        pw = definition.keepass_password or ""
+                        kp_key = (str(db_path.resolve()), hashlib.sha256(pw.encode("utf-8")).hexdigest())
+                        if kp_key not in kp_cache:
+                            kp_cache[kp_key] = EnvAliasSource.keepass_export(filename=db_path, password=pw)
+                        val = _lookup_keepass_entry(kp_cache[kp_key], kp_path, kp_attr)
+                        if val is not None:
+                            return SourcedContent(
+                                source=str(db_path),
+                                source_method=SourceMethod.KEEPASS,
+                                content=val,
+                                content_type=ContentType.TEXT,
+                            )
+
+                cache_key = (
+                    _source_cache_key(
+                        strategy.name,
+                        definition,
+                        https_only=https_only,
+                        block_private_ips=block_private_ips,
+                    )
+                    if cache is not None
+                    else None
+                )
                 if cache is not None and cache_key is not None and cache_key in cache:
                     logger.debug(f"EnvAliasGenerator source cache hit for {strategy.name!r} ({definition.name=})")
                     return cache[cache_key]
 
-                sourced_content = strategy.fetch(definition)
+                if strategy.name == "remote":
+                    sourced_content = EnvAliasSource.remote(
+                        url=definition.source or "",
+                        https_only=https_only,
+                        block_private_ips=block_private_ips,
+                    )
+                else:
+                    sourced_content = strategy.fetch(definition)
 
                 if sourced_content.source_method == SourceMethod.ANSIBLE_VAULT_PASSWORD_FILE:
                     self.source_map[sourced_content.content] = sourced_content.source
@@ -557,15 +760,24 @@ class EnvAliasGenerator:
         raise EnvAliasException(f"Definition for env-alias {definition.name!r} is malformed.")
 
     def update_env_replacement_attributes(self, definition: EnvAliasDefinition) -> EnvAliasDefinition:
+        updates: dict[str, Any] = {}
         for attr_name in _ENV_REPLACEMENT_ATTRS:
             attr_value = getattr(definition, attr_name)
-            if attr_value and str(attr_value).startswith("env:"):
-                setattr(definition, attr_name, self.get_replacement_env_value(attr_value))
+            if isinstance(attr_value, str) and attr_value.startswith("env:"):
+                updates[attr_name] = self.get_replacement_env_value(attr_value)
+            elif isinstance(attr_value, list):
+                resolved_list = [
+                    self.get_replacement_env_value(item) if isinstance(item, str) and item.startswith("env:") else item
+                    for item in attr_value
+                ]
+                if resolved_list != attr_value:
+                    updates[attr_name] = resolved_list
+        resolved = definition.model_copy(update=updates) if updates else definition
         try:
-            definition.validate_cross_field_constraints()
+            resolved.validate_cross_field_constraints()
         except ValueError as e:
             raise EnvAliasException(_redact(str(e))) from e
-        return definition
+        return resolved
 
     def get_replacement_env_value(self, value: str) -> str:
         env_name = value[4:]

@@ -22,8 +22,11 @@ fetched lazily, on demand, when you invoke the alias, so secrets are never loade
 * **Content formats:** JSON, YAML, TOML, dotenv (`.env`), INI, and plaintext.
 * **Selectors:** dot, slash, and bracket paths for JSON/YAML/TOML; exact key names for dotenv; `<section>.<option>` for INI; line numbers for plaintext.
 * **Shell targets:** Bash/Zsh (default) and Fish (`--shell fish`).
-* **Ephemeral execution:** `--run <file.yml>... -- <command>` injects exported vars into a single command without polluting your interactive shell.
+* **Ephemeral execution & teardown:** `--run <file.yml>... -- <command>` injects exported vars into a single command without polluting your interactive shell; `--unset <file.yml>...` emits `unset` / `set -e` statements.
 * **Static validation & inspection:** `--check <file.yml>...` validates definitions without fetching secrets or running `exec`; `--list <file.yml>...` inspects variables and source types.
+* **Safety & policy flags:** `--safe-alias` preserves non-zero exit codes in generated Bash/Zsh/Fish aliases; `--no-exec` refuses `exec` entries; `--https-only` and `--block-private-ips` restrict remote URL fetches.
+* **Per-run source caching:** repeatable `local`, `remote`, `sops`, `ansible_vault`, and multi-entry KeePass `.kdbx` sources are fetched/unlocked once per run.
+* **Fallbacks & optional entries:** `default` provides a literal or `env:` fallback; `optional: true` skips failing definitions with a warning.
 * **Ansible Vault Password File helper:** generates the executable password-file arrangement Ansible expects.
 * **`env:NAME` references & `template`:** reuse one whole value with `env:NAME`, or compose multiple variables safely with `template: "...{VAR}..."`.
 * **Internal-only values:** `name: null` suppresses normal export to the calling shell while retaining the value for later definitions in the same run.
@@ -115,12 +118,26 @@ Pass `--shell fish` in `~/.config/fish/config.fish` to emit Fish `alias` and `se
 env-alias --shell fish '~/.config/env-alias/env-*.yml' | source
 ```
 
-### Ephemeral single-command execution (`--run`)
+### Ephemeral single-command execution (`--run`) & session teardown (`--unset`)
 
-Inject resolved variables into a single child command without exporting them into your persistent shell (internal `name: null` values are never passed to the child):
+Inject resolved variables into a single child command without exporting them into your persistent shell (globs are supported; internal `name: null` values are never passed to the child):
 
 ```shell
-env-alias --run ~/.config/env-alias/env-prod.yml -- terraform plan -out=tfplan
+env-alias --run '~/.config/env-alias/env-prod*.yml' -- terraform plan -out=tfplan
+```
+
+Generate shell `unset` (or Fish `set -e`) statements to clear variables loaded from a definition file:
+
+```shell
+source <(env-alias --unset ~/.config/env-alias/env-prod.yml)
+```
+
+### Safe exit-code propagation (`--safe-alias`)
+
+In Bash/Zsh, `source <(env-alias --generator ...)` masks non-zero exit codes from `env-alias`. Pass `--safe-alias` to wrap the emitted alias so failures return non-zero without polluting your shell:
+
+```shell
+source <(env-alias --safe-alias --no-exec '~/.config/env-alias/env-*.yml')
 ```
 
 ### Validate and inspect definitions (`--check` / `--list`)
@@ -178,12 +195,15 @@ Each definition uses a small set of attributes to describe how its value is gene
 | Attribute | Purpose |
 |-----------|---------|
 | `source` | Read a local file or HTTP(S) URL; `<getpass>`, `<stdin>`, and `env:VAR` are special sources |
-| `parser` | Explicitly use `yaml`/`yml`, `json`, `toml`, `dotenv`, `ini`, or `none`; omitted content types are inferred |
-| `selector` | Select a scalar from structured content, or a one-based line number from plaintext |
+| `parser` | Explicitly use `yaml`/`yml`, `json`, `toml`, `dotenv`, `ini`, `text`, or `none`; omitted content types are inferred |
+| `selector` | Select a scalar from structured content (dot/slash/bracket, escaped, or list form), or a one-based line number from plaintext |
 | `name` | Override the exported env-var name; `null` suppresses export to the calling shell |
-| `value` | Set a direct literal value (or a whole-value `env:VAR` reference); bypasses parsing and selection |
+| `value` | Set a direct literal value (scalars coerced to string) or a whole-value `env:VAR` reference |
+| `default` | Fallback value (literal, scalar, or `env:VAR`) used if resolution fails |
+| `optional` | Skip a failing definition with a warning instead of aborting the run (default `false`) |
 | `template` | Compose a string from `{VAR}` placeholders (single-pass; `{{`/`}}` for literal braces) |
-| `exec` | Run a shell command; use its stdout as content |
+| `exec` | Run a command (string with `shell=True` or argv list with `shell=False`); use its stdout as content |
+| `exec_timeout` | Override the default 60-second timeout for an `exec` definition |
 | `override` | Whether to overwrite an existing env value (default `true`) |
 | `keepass_password` | Password to open a Keepass `.kdbx` source |
 | `ansible_vault_password` | Password for an Ansible Vault file |

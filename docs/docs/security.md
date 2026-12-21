@@ -42,6 +42,15 @@ instruct env-alias to execute arbitrary shell commands.
 ## Mitigations
 
 * **Never use untrusted definition files.** Do not pipe remote content into env-alias.
+* **Use `--no-exec` for shared or semi-trusted files.** `--no-exec` refuses all `exec:` definitions
+  in `--generator`, `--run`, `--check`, and emitted aliases; `optional: true` and `default:` cannot
+  bypass it.
+* **Prefer argv-list `exec:`** (`exec: ["cmd", "arg1"]`, `shell=False`) over string `exec:` when
+  invoking a single executable without shell features.
+* **Use `--https-only` and `--block-private-ips`** when loading remote HTTP(S) sources in sensitive
+  environments to block cleartext HTTP and private/loopback/link-local targets (such as `169.254.169.254`).
+* **Use `--safe-alias` in Bash/Zsh** so failed loads return non-zero instead of being masked by
+  `source <(...)`.
 * **Review definition files in code review** — treat `exec:` lines with the same scrutiny as
   shell scripts.
 * **Prefer ordinary local or HTTP(S) `source` values over `exec`** when you only need data. They do

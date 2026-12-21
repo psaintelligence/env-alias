@@ -11,12 +11,12 @@ Supported explicit parser values are:
 * `yaml` or `yml`
 * `toml`
 * `dotenv`
+* `text` - treat content as plaintext and select a one-based line number (useful when overriding an inferred structured format or Ansible Vault's default YAML)
 * `none` - return the complete raw content without parsing or selecting it
 
-There is no explicit `text` parser. Omit `parser` for plaintext content; use a line-number `selector`
-to choose a line, or omit the selector to use line 1. Structured parsers require a `selector`: JSON,
-YAML, and TOML selectors must resolve to a scalar value rather than a mapping or list, and `dotenv`
-selectors match the exact key name.
+Structured parsers require a `selector`: JSON, YAML, and TOML selectors must resolve to a scalar
+value rather than a mapping or list, and `dotenv` selectors match the exact key name. Plaintext
+selectors are one-based line numbers (defaulting to line 1 when omitted).
 
 ### Example - INI
 
