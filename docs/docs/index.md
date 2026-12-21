@@ -1,9 +1,11 @@
-# PSA Intelligence Env Alias
+# Env Alias
 
 [![PyPi](https://img.shields.io/pypi/v/env-alias.svg)](https://pypi.org/project/env-alias/)
 [![Python Versions](https://img.shields.io/pypi/pyversions/env-alias.svg)](https://github.com/psaintelligence/env-alias/)
 [![Build Status](https://github.com/psaintelligence/env-alias/actions/workflows/project-tests.yml/badge.svg)](https://github.com/psaintelligence/env-alias/actions/workflows/project-tests.yml)
 ![License](https://img.shields.io/github/license/psaintelligence/env-alias.svg)
+
+Authored and maintained by **[PSA Intelligence Pte Ltd](https://www.psaintelligence.com)**.
 
 Env Alias is an environment variable swiss-army-knife that lets you load complex collections of environment
 variables from a variety of sources **only when you need them**, reducing the risk of working with sensitive values.
