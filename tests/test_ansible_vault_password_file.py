@@ -1,6 +1,7 @@
 import os
 import secrets
 import shutil
+import tempfile
 
 import pytest
 
@@ -35,7 +36,7 @@ def test_ansiblevault_01(capsys, config_file):
 
     captured = capsys.readouterr().out.rstrip()
     assert "\"='envalias-ansible-test-only-password'" in captured
-    assert '"ANSIBLE_VAULT_PASSWORD_FILE"=\'/tmp/' in captured
+    assert f'"ANSIBLE_VAULT_PASSWORD_FILE"=\'{tempfile.gettempdir()}' in captured
 
 
 def test_p1_5_both_orders(capsys, tmp_path):

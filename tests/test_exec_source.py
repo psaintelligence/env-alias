@@ -10,7 +10,7 @@ from env_alias.lib.generator import EnvAliasGenerator
 def test_sample_exec_01(capsys, config_file):
     yaml = """
     sample_exec_01:
-        exec: 'head /dev/urandom | base64 -w0 | tr -d "/" | tr -d "+" | head -c20'
+        exec: 'head -c 32 /dev/urandom | base64 | tr -d "/+\\n" | head -c 20'
     """
 
     f = config_file(yaml)
@@ -40,7 +40,7 @@ def test_sample_exec_02(http_file_server, capsys, config_file):
 def test_sample_exec_03(capsys, config_file):
     yaml = """
     sample_exec_03:
-        exec: 'head /dev/urandom | base64 -w0 | tr -d "/" | tr -d "+" | head -c20'
+        exec: 'head -c 32 /dev/urandom | base64 | tr -d "/+\\n" | head -c 20'
         selector: null
     """
 
@@ -55,7 +55,7 @@ def test_sample_exec_03(capsys, config_file):
 def test_sample_exec_04_legacy_none(capsys, config_file):
     yaml = """
     sample_exec_04:
-        exec: 'head /dev/urandom | base64 -w0 | tr -d "/" | tr -d "+" | head -c20'
+        exec: 'head -c 32 /dev/urandom | base64 | tr -d "/+\\n" | head -c 20'
         selector: none
     """
 
@@ -78,7 +78,8 @@ def test_sample_bad_exec_01(capsys, config_file):
     with pytest.raises(EnvAliasException) as e_info:
         EnvAliasGenerator(config_file=f).generate()
 
-    assert "unknown-command-JHKJKHGJKHG: not found" in str(e_info)
+    assert "unknown-command-JHKJKHGJKHG" in str(e_info)
+    assert "not found" in str(e_info)
 
 
 def test_sample_exec_env_to_exec_01(capsys, config_file):
