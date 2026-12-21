@@ -1,0 +1,15 @@
+release-date = "2026-12-21"
+
+# env-alias 0.11.1 — CI portability fixes for Python 3.10 and macOS
+
+[[entries]]
+id = "c9d2e5f8-3a7b-4c8d-0e1f-2a3b4c5d1111"
+type = "fix"
+description = "Guarded `tomllib` imports with `sys.version_info >= (3, 11)` and a scoped `reportMissingImports` ignore on the Python 3.10 `tomli` fallback so `basedpyright` passes cleanly on Python 3.10–3.14."
+author = "ndejong@psaintelligence.com"
+
+[[entries]]
+id = "d0e3f6a9-4b8c-4d9e-1f2a-3b4c5d6e1112"
+type = "fix"
+description = "Replaced hardcoded `/home/runner` venv path in `project-tests.yml` with `${HOME}/.local/venvs/env-alias` for `macos-latest` compatibility, and updated `test_exec_source.py` (`base64` / `command not found`) and `test_ansible_vault_password_file.py` (`tempfile.gettempdir()`) for macOS BSD portability."
+author = "ndejong@psaintelligence.com"

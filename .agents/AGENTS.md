@@ -147,7 +147,7 @@ Consequences to be aware of:
   `make test` and `make test-all`. `make test-all` additionally runs the slow and network tests —
   use it before any release.
 - `basedpyright` runs in `standard` mode with zero `report* = "none"` overrides across `src/env_alias` and `tests`.
-- Version `0.11.0` lives only in `src/env_alias/__init__.py`, read dynamically by `pyproject.toml`;
-  the release tag must match it (`v0.11.0`).
+- Version `0.11.1` lives only in `src/env_alias/__init__.py`, read dynamically by `pyproject.toml`;
+  the release tag must match it (`v0.11.1`).
 - Dev dependencies live in `[dependency-groups] dev` (PEP 735), not `[project.optional-dependencies]`;
   the `env-alias[dev]` extra no longer exists and Makefile targets use `--group dev`.

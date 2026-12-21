@@ -2,6 +2,12 @@
 
 All notable changes to Env Alias are documented here, generated from `.changelog/*.toml`.
 
+## [0.11.1] - 2026-12-21
+
+### Fixed
+- Guarded `tomllib` imports with `sys.version_info >= (3, 11)` and a scoped `reportMissingImports` ignore on the Python 3.10 `tomli` fallback so `basedpyright` passes cleanly on Python 3.10–3.14.
+- Replaced hardcoded `/home/runner` venv path in `project-tests.yml` with `${HOME}/.local/venvs/env-alias` for `macos-latest` compatibility, and updated `test_exec_source.py` (`base64` / `command not found`) and `test_ansible_vault_password_file.py` (`tempfile.gettempdir()`) for macOS BSD portability.
+
 ## [0.11.0] - 2026-12-21
 
 ### Added
