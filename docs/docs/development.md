@@ -7,7 +7,7 @@ in the project tree.
 ## Prerequisites
 
 * Python 3.10+ and [uv](https://docs.astral.sh/uv/) installed.
-* `keepassxc-cli` and `ansible-vault` on `PATH` when exercising their integration tests.
+* `keepassxc-cli`, `ansible-vault`, `sops`, and `fish` on `PATH` when exercising their integration tests.
 
 ## Environment isolation
 
@@ -76,9 +76,10 @@ The version is single-sourced from `src/env_alias/__init__.py` (`__version__`), 
    `make bump-patch` (wraps `hatch version`).
 3. Commit, then push a `vX.Y.Z` tag. The tag-triggered PyPI workflow verifies that the tag matches
    `__version__`, waits for the reusable test-suite gate (`project-tests.yml`, which runs lint,
-   typecheck, the full test suite, build, and wheel smoke-test), then builds the distributions,
-   creates a GitHub release, and publishes to PyPI via trusted publishing. Run the quality gates
-   locally before tagging to catch failures early.
+   typecheck, `make test`, wheel packaging checks, and wheel smoke-test), builds the distributions with
+   `SHA256SUMS.txt` and a CycloneDX SBOM (`sbom.cdx.json`), publishes to PyPI via OIDC trusted
+   publishing, creates SLSA build provenance and SBOM attestations, and attaches all release artifacts
+   to a GitHub release. Run the quality gates locally before tagging to catch failures early.
 
 ## Where things live
 

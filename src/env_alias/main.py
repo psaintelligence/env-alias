@@ -8,6 +8,8 @@ from pathlib import Path
 from . import LOGGER_LEVEL, LOGGER_NAME, __title__, __version__
 from .exceptions import EnvAliasException
 from .lib.logger import logger_get, logger_setlevel
+from .lib.quoting import fish_single_quote as _fish_single_quote
+from .lib.quoting import sh_single_quote as _sh_single_quote
 from .models.constants import ShellType
 
 logger = logger_get(name=LOGGER_NAME, loglevel=LOGGER_LEVEL)
@@ -84,11 +86,6 @@ def _is_definition_arg(arg: str) -> bool:
     return bool(glob.has_magic(arg) or _has_yaml_suffix(arg))
 
 
-def _fish_single_quote(s: str) -> str:
-    """Fish shell single-quote *s* unconditionally."""
-    return "'" + s.replace("\\", "\\\\").replace("'", "\\'") + "'"
-
-
 def _expand_file_args(args: list[str]) -> list[Path]:
     """Expand file paths and globs for --check / --list modes."""
     paths: list[Path] = []
@@ -145,7 +142,10 @@ def entrypoint() -> None:
                 usage_help(exit_code=0)
             from env_alias.lib.generator import EnvAliasGenerator
 
-            EnvAliasGenerator(config_file=[Path(f) for f in args.args], shell=shell).generate()
+            files = _expand_file_args(args.args)
+            if not files:
+                return
+            EnvAliasGenerator(config_file=files, shell=shell).generate()
             return
 
         if args.run:
@@ -160,7 +160,12 @@ def entrypoint() -> None:
                 raise EnvAliasException("A command is required after '--'.")
             from env_alias.lib.generator import EnvAliasGenerator
 
-            rc = EnvAliasGenerator(config_file=[Path(f) for f in args.args], shell=shell).run(run_command)
+            files = _expand_file_args(args.args)
+            if not files:
+                raise EnvAliasException(
+                    "No definition files matched; refusing to run command with no definitions loaded."
+                )
+            rc = EnvAliasGenerator(config_file=files, shell=shell).run(run_command)
             if rc != 0:
                 sys.exit(rc)
             return
@@ -276,7 +281,7 @@ def entrypoint() -> None:
                 print(alias_command)
         else:
             for alias_name, filename in entries:
-                quoted_file = "'" + filename.replace("'", "'\\''") + "'"
+                quoted_file = _sh_single_quote(filename)
                 rhs = f"source <({generator_cmd} --generator {quoted_file})"
 
                 rhs_dq = rhs.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")

@@ -69,7 +69,7 @@ generated.
 * Environment variable names are defined by their key name, or their `name` attribute.
 * Each environment-variable definition uses attributes that define how their values are generated or obtained.
 
-Most definitions use exactly one of `source`, `exec`, or `value`. For ordinary file, HTTP(S), and
+Most definitions use exactly one of `source`, `exec`, `value`, or `template`. For ordinary file, HTTP(S), and
 `exec` content, generation follows three steps:
 
 1. **Acquire content** from a local file, HTTP(S) URL, or command stdout.

@@ -132,7 +132,7 @@ chains, typing on PEP 604. The deleted `pdm`/`slap`/`mypy`/`setuptools` toolchai
 Consequences to be aware of:
 
 - `.github/workflows/project-tests.yml` is the single CI test workflow; it runs `make lint`,
-  `make typecheck`, `make test-all`, `make build`, and `make smoke-wheel` across Python 3.10–3.14.
+  `make typecheck`, `make test`, `tests/test_wheel_packaging.py`, and `make smoke-wheel` across Python 3.10–3.14.
   `.github/workflows/build-tests.yml` was deleted. `docs/docs/development.md` documents the current
   `uv`/`Makefile` workflow.
 - PyPI publishing (`.github/workflows/publish.yml`) is gated on the test suite: it reuses
@@ -142,7 +142,7 @@ Consequences to be aware of:
   use it before any release.
 - `basedpyright` still has several `report* = "none"` overrides, so treat typecheck pass as a signal,
   not a guarantee of clean types.
-- Version `0.10.3` lives only in `src/env_alias/__init__.py`, read dynamically by `pyproject.toml`;
-  the release tag must match it (`v0.10.3`).
+- Version `0.10.4` lives only in `src/env_alias/__init__.py`, read dynamically by `pyproject.toml`;
+  the release tag must match it (`v0.10.4`).
 - Dev dependencies live in `[dependency-groups] dev` (PEP 735), not `[project.optional-dependencies]`;
   the `env-alias[dev]` extra no longer exists and Makefile targets use `--group dev`.

@@ -3,10 +3,10 @@ name: project-tests
 on:
   push:
     branches: ["main", "dev"]
-    tags: ["v*"]
   pull_request:
     branches: ["main"]
   workflow_call:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -35,7 +35,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get -y update
-          sudo apt-get install -y keepassxc ansible
+          sudo apt-get install -y keepassxc ansible-core fish
 
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -60,8 +60,8 @@ jobs:
       - name: Test
         run: make test
 
-      - name: Build wheel and sdist
-        run: make build
+      - name: Verify wheel contents and packaging
+        run: uv run --group dev pytest --no-cov -m slow tests/test_wheel_packaging.py
 
       - name: Smoke-test the wheel
         run: make smoke-wheel

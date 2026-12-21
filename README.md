@@ -25,7 +25,7 @@ fetched lazily, on demand, when you invoke the alias, so secrets are never loade
 * **Ephemeral execution:** `--run <file.yml>... -- <command>` injects exported vars into a single command without polluting your interactive shell.
 * **Static validation & inspection:** `--check <file.yml>...` validates definitions without fetching secrets or running `exec`; `--list <file.yml>...` inspects variables and source types.
 * **Ansible Vault Password File helper:** generates the executable password-file arrangement Ansible expects.
-* **`env:NAME` references:** reuse one whole value from the process environment or an earlier definition.
+* **`env:NAME` references & `template`:** reuse one whole value with `env:NAME`, or compose multiple variables safely with `template: "...{VAR}..."`.
 * **Internal-only values:** `name: null` suppresses normal export to the calling shell while retaining the value for later definitions in the same run.
 * **`exec` support:** run prerequisite or startup commands as part of a definition.
 * **Terminal-only messages:** `value_to: <stderr>` writes to the terminal without polluting stdout.

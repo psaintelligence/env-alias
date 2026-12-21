@@ -31,12 +31,12 @@ instruct env-alias to execute arbitrary shell commands.
    the password is exported so the script can supply it to Ansible.
 
 4. **Debug output can reveal secrets** — Running env-alias with `--debug` (or the `ENVALIAS_DEBUG`
-   env var) writes verbose diagnostics to **stderr**, including the source, selectors and, in some
-   paths, rendered command lines and resolved values. Secret values are replaced with `<redacted>`
-   where they are already known to env-alias, but:
+   env var) writes verbose diagnostics to **stderr**, including source paths, selectors and, in some
+   paths, command lines. Known secret values are replaced with `<redacted>`, and URL userinfo, query
+   strings, and fragments are masked automatically before logging or error reporting. However:
    - very short secrets (`len(value) <= 2`) are **not** redacted, and
-   - an `exec:` command line containing a secret after `env:` substitution is logged before that
-     secret has been registered for redaction.
+   - an `exec:` command line containing a secret substituted via shell syntax or an unregistered
+     `env:` value may be logged before that secret has been registered for redaction.
    Treat `--debug` output as sensitive — do not paste it into issue trackers or chat.
 
 ## Mitigations

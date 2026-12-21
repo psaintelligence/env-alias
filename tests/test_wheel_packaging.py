@@ -28,7 +28,9 @@ REQUIRED_WHEEL_ENTRIES = [
     "env_alias/lib/selector.py",
     "env_alias/lib/definitions.py",
     "env_alias/lib/logger.py",
+    "env_alias/lib/quoting.py",
     "env_alias/models/__init__.py",
+    "env_alias/models/constants.py",
     "env_alias/models/envalias_definition.py",
     "env_alias/models/sourced_content.py",
 ]

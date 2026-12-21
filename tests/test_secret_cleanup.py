@@ -12,7 +12,6 @@ without keepassxc-cli or ansible-vault installed.
 """
 
 import base64
-import glob
 import hashlib
 import logging
 import os
@@ -204,7 +203,7 @@ def test_ansible_vault_failure_cleans_password_and_file(tmp_path: Path, monkeypa
 
     assert _environ_has_value(PASSWORD) is None, "password leaked into os.environ after failed vault decrypt"
     assert "ANSIBLE_VAULT_PASSWORD_FILE" not in os.environ
-    leftover = glob.glob(str(tmp_path / "env-alias-vault-*"))
+    leftover = list(tmp_path.rglob("env-alias-vault-*"))
     assert not leftover, f"temp password script left on disk after failed vault decrypt: {leftover}"
 
 

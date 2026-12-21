@@ -1,7 +1,7 @@
 # source
 
 The `source` attribute reads content from a local file or an HTTP(S) URL. An ordinary definition must
-use exactly one of `source`, `exec`, or `value`.
+use exactly one of `source`, `exec`, `value`, or `template`.
 
 Local and remote content can be narrowed with `parser` and `selector`. Direct `value` definitions and
 interactive sources return raw content instead of using the generic parser/selector pipeline.

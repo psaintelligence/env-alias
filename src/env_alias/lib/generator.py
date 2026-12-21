@@ -1,16 +1,20 @@
+import hashlib
 import os
 import re
 import shutil
 import subprocess
 import sys
+import urllib.parse
 from pathlib import Path
 
 from .. import DEFINITIONS_ROOT, LOGGER_LEVEL, LOGGER_NAME
 from ..exceptions import EnvAliasException
 from ..lib.definitions import EnvAliasDefinitions
 from ..lib.logger import logger_get
+from ..lib.quoting import fish_single_quote as _fish_single_quote
+from ..lib.quoting import sh_single_quote as _sh_single_quote
 from ..lib.selector import PARSER_STRATEGIES, EnvAliasSelector
-from ..lib.source import SOURCE_STRATEGIES, _redact, _secrets_to_redact
+from ..lib.source import SOURCE_STRATEGIES, _redact, _secrets_to_redact, _sniff_content_type
 from ..models.constants import ContentType, ParserType, SelectorType, ShellType, SourceMethod, ValueTo
 from ..models.envalias_definition import TEMPLATE_TOKEN_RE, EnvAliasDefinition, extract_template_placeholders
 from ..models.sourced_content import SourcedContent
@@ -32,25 +36,33 @@ _CONTENT_TO_PARSER: dict[ContentType, ParserType] = {
 _ENV_REPLACEMENT_ATTRS = ("value", "source", "parser", "selector", "keepass_password", "ansible_vault_password")
 
 
-def _sh_single_quote(s: str) -> str:
-    """POSIX single-quote ``s`` unconditionally.
+_STRUCTURED_PARSERS = frozenset(
+    {
+        ParserType.JSON,
+        ParserType.YAML,
+        ParserType.YML,
+        ParserType.TOML,
+        ParserType.DOTENV,
+        ParserType.INI,
+    }
+)
 
-    Inside single quotes the shell performs no expansion, so this is the only
-    quoting mode that safely carries arbitrary secret values (passwords with
-    ``"``, ``$``, `` ` ``, ``\\``, newlines, ...) into the user's shell without
-    corruption or command injection. A literal single quote is escaped by
-    closing the quote, emitting an escaped ``\\'``, and reopening.
-    """
-    return "'" + s.replace("'", "'\\''") + "'"
+
+def _source_cache_key(strategy_name: str, definition: EnvAliasDefinition) -> tuple[str, ...] | None:
+    """Return a per-run cache key for repeatable sources, or None to bypass caching."""
+    if strategy_name in ("local", "sops"):
+        return (strategy_name, str(Path(os.path.expanduser(definition.source or "")).resolve()))
+    if strategy_name == "remote":
+        return ("remote", definition.source or "")
+    if strategy_name == "ansible_vault":
+        pw_digest = hashlib.sha256((definition.ansible_vault_password or "").encode("utf-8")).hexdigest()
+        return ("ansible_vault", str(Path(os.path.expanduser(definition.source or "")).resolve()), pw_digest)
+    return None
 
 
-def _fish_single_quote(s: str) -> str:
-    """Fish shell single-quote ``s`` unconditionally.
-
-    Inside Fish single quotes only ``\\`` and ``'`` are interpreted as escapes;
-    everything else (``$``, ``"``, `` ` ``, ``;``, newlines, ...) is literal.
-    """
-    return "'" + s.replace("\\", "\\\\").replace("'", "\\'") + "'"
+def _normalize_selector_path(selector_path: str) -> str:
+    normalized = selector_path.replace("/", ".").replace("[", ".").replace("]", ".")
+    return re.sub(r"\.+", ".", normalized).strip(".")
 
 
 def _describe_source(definition: EnvAliasDefinition) -> str:
@@ -72,6 +84,7 @@ class EnvAliasGenerator:
     values_generated: dict[str, str]
     source_map: dict[str, str]
     shell: ShellType
+    _source_cache: dict[tuple[str, ...], SourcedContent] | None
 
     def __init__(self, config_file: Path | list[Path], shell: ShellType = ShellType.BASH):
         if isinstance(config_file, Path):
@@ -81,11 +94,13 @@ class EnvAliasGenerator:
         self.values_generated = {}
         self.source_map = {}
         self.shell = shell
+        self._source_cache = None
 
     def generate(self) -> None:
         logger.debug("EnvAliasGenerator.generate()")
         base_env = os.environ.copy()
         _secrets_to_redact.clear()
+        self._source_cache = {}
 
         try:
             # All-or-nothing output across all files: buffer every export line
@@ -98,6 +113,9 @@ class EnvAliasGenerator:
             for line in all_exports:
                 print(line, file=sys.stdout)
         finally:
+            if self._source_cache is not None:
+                self._source_cache.clear()
+            self._source_cache = None
             os.environ.clear()
             os.environ.update(base_env)
             _secrets_to_redact.clear()
@@ -110,11 +128,15 @@ class EnvAliasGenerator:
 
         base_env = os.environ.copy()
         _secrets_to_redact.clear()
+        self._source_cache = {}
         try:
             exports: list[tuple[str, str]] = []
             for config_file in self.definitions_files:
                 exports.extend(self._resolve_from_file(config_file))
         finally:
+            if self._source_cache is not None:
+                self._source_cache.clear()
+            self._source_cache = None
             os.environ.clear()
             os.environ.update(base_env)
             _secrets_to_redact.clear()
@@ -167,6 +189,8 @@ class EnvAliasGenerator:
                         if not ref_name:
                             logger.error(f"{config_file}: {definition.name!r} has empty 'env:' in {attr_name!r}.")
                             file_errors += 1
+                        elif ref_name == definition.name and ref_name in os.environ:
+                            pass
                         elif ref_name not in defined_so_far and ref_name in all_file_names:
                             logger.error(
                                 f"{config_file}: {definition.name!r} references 'env:{ref_name}' in {attr_name!r} "
@@ -182,7 +206,9 @@ class EnvAliasGenerator:
 
                 if definition.template is not None:
                     for ref_name in extract_template_placeholders(definition.template):
-                        if ref_name not in defined_so_far and ref_name in all_file_names:
+                        if ref_name == definition.name and ref_name in os.environ:
+                            pass
+                        elif ref_name not in defined_so_far and ref_name in all_file_names:
                             logger.error(
                                 f"{config_file}: {definition.name!r} template references '{{{ref_name}}}' "
                                 "before it is defined."
@@ -195,13 +221,21 @@ class EnvAliasGenerator:
                             )
                             file_warnings += 1
 
-                if definition.source and definition.keepass_password and shutil.which("keepassxc-cli") is None:
+                if (
+                    definition.source
+                    and definition.keepass_password is not None
+                    and shutil.which("keepassxc-cli") is None
+                ):
                     logger.warning(
                         f"{config_file}: {definition.name!r} requires 'keepassxc-cli', which is not on PATH."
                     )
                     file_warnings += 1
 
-                if definition.source and definition.ansible_vault_password and shutil.which("ansible-vault") is None:
+                if (
+                    definition.source
+                    and definition.ansible_vault_password is not None
+                    and shutil.which("ansible-vault") is None
+                ):
                     logger.warning(
                         f"{config_file}: {definition.name!r} requires 'ansible-vault', which is not on PATH."
                     )
@@ -210,6 +244,75 @@ class EnvAliasGenerator:
                 if definition.sops and shutil.which("sops") is None:
                     logger.warning(f"{config_file}: {definition.name!r} requires 'sops', which is not on PATH.")
                     file_warnings += 1
+
+                # Static parser/selector validation (offline; no secret reads or exec)
+                if definition.keepass_password is not None:
+                    sel = definition.selector
+                    if sel is None or (not sel.startswith("env:") and (":" not in sel or not all(sel.rsplit(":", 1)))):
+                        logger.error(
+                            f"{config_file}: {definition.name!r} has malformed keepass selector {sel!r}: "
+                            "expected '<entry-path>:<attribute>'."
+                        )
+                        file_errors += 1
+                elif (
+                    definition.value is None
+                    and definition.template is None
+                    and not definition.ansible_vault_password_file
+                    and definition.source not in ("<stdin>", "<getpass>")
+                    and not (definition.parser and definition.parser.startswith("env:"))
+                    and not (definition.selector and definition.selector.startswith("env:"))
+                ):
+                    explicit_parser = ParserType(definition.parser.lower()) if definition.parser else None
+                    if explicit_parser != ParserType.NONE:
+                        is_remote = bool(
+                            definition.source
+                            and not definition.source.startswith("env:")
+                            and definition.source.lower().startswith(("http://", "https://"))
+                        )
+                        effective_parser: ParserType | None = explicit_parser
+                        if effective_parser is None:
+                            if definition.ansible_vault_password is not None:
+                                effective_parser = ParserType.YAML
+                            elif definition.sops and definition.source and not definition.source.startswith("env:"):
+                                sniff_name = re.sub(r"\.(enc|sops)$", "", definition.source, flags=re.IGNORECASE)
+                                mapped = _CONTENT_TO_PARSER.get(_sniff_content_type(sniff_name))
+                                effective_parser = mapped if mapped in _STRUCTURED_PARSERS else None
+                            elif is_remote and definition.source:
+                                url_path = urllib.parse.urlparse(definition.source).path
+                                mapped = _CONTENT_TO_PARSER.get(_sniff_content_type(url_path))
+                                effective_parser = mapped if mapped in _STRUCTURED_PARSERS else None
+                            elif definition.source and not definition.source.startswith("env:"):
+                                mapped = _CONTENT_TO_PARSER.get(_sniff_content_type(definition.source))
+                                effective_parser = mapped if mapped in _STRUCTURED_PARSERS else None
+
+                        if effective_parser is not None and effective_parser in _STRUCTURED_PARSERS:
+                            if definition.selector is None:
+                                logger.error(
+                                    f"{config_file}: {definition.name!r} requires a 'selector' for "
+                                    f"{effective_parser.value!r} parsing."
+                                )
+                                file_errors += 1
+                            elif effective_parser == ParserType.INI and definition.selector != SelectorType.NONE:
+                                norm_sel = _normalize_selector_path(definition.selector)
+                                if len(norm_sel.split(".")) != 2:
+                                    logger.error(
+                                        f"{config_file}: {definition.name!r} INI selector {definition.selector!r} "
+                                        "must be in the form '<section>.<option>'."
+                                    )
+                                    file_errors += 1
+                        elif (
+                            definition.selector is not None
+                            and definition.selector != SelectorType.NONE
+                            and not (definition.source and definition.source.startswith("env:"))
+                            and not (is_remote and explicit_parser is None)
+                        ):
+                            sel_str = str(definition.selector)
+                            if not (sel_str.isascii() and sel_str.isdigit() and int(sel_str) >= 1):
+                                logger.error(
+                                    f"{config_file}: {definition.name!r} plaintext selector {sel_str!r} "
+                                    "must be a positive integer line number."
+                                )
+                                file_errors += 1
 
                 if (
                     definition.source
@@ -295,6 +398,10 @@ class EnvAliasGenerator:
             value = self.get_definition_value(definition=resolved_definition)
 
             if value is not None:  # NB: not just "if value" because value could be a valid empty string
+                if "\x00" in value:
+                    raise EnvAliasException(
+                        f"Value for {definition.name!r} contains a NUL byte, which environment variables cannot hold."
+                    )
                 self.values_generated[definition.name] = value
                 _secrets_to_redact[definition.name] = value
                 os.environ[definition.name] = str(value)  # exists at this process and sub-process only
@@ -334,6 +441,10 @@ class EnvAliasGenerator:
             )
         target_shell = shell if shell is not None else getattr(self, "shell", ShellType.BASH)
         value_str = "" if env_value is None else str(env_value)
+        if "\x00" in value_str:
+            raise EnvAliasException(
+                f"Value for {env_name!r} contains a NUL byte, which environment variables cannot hold."
+            )
         if target_shell == ShellType.FISH:
             output = f"{output_prefix}set -gx {env_name} {_fish_single_quote(value_str)}"
             redacted_output = f"{output_prefix}set -gx {env_name} <redacted>"
@@ -419,12 +530,27 @@ class EnvAliasGenerator:
         return EnvAliasSelector.text_content(sourced_content.content, selector=int(definition.selector))
 
     def get_content_from_source(self, definition: EnvAliasDefinition) -> SourcedContent:
+        cache = getattr(self, "_source_cache", None)
         for strategy in SOURCE_STRATEGIES:
             if strategy.matches(definition):
+                if strategy.name == "exec":
+                    sourced_content = strategy.fetch(definition)
+                    # An exec command may mutate files on disk; drop cached sources.
+                    if cache is not None:
+                        cache.clear()
+                    return sourced_content
+
+                cache_key = _source_cache_key(strategy.name, definition) if cache is not None else None
+                if cache is not None and cache_key is not None and cache_key in cache:
+                    logger.debug(f"EnvAliasGenerator source cache hit for {strategy.name!r} ({definition.name=})")
+                    return cache[cache_key]
+
                 sourced_content = strategy.fetch(definition)
 
                 if sourced_content.source_method == SourceMethod.ANSIBLE_VAULT_PASSWORD_FILE:
                     self.source_map[sourced_content.content] = sourced_content.source
+                elif cache is not None and cache_key is not None:
+                    cache[cache_key] = sourced_content
 
                 return sourced_content
 

@@ -74,10 +74,10 @@ selector.
 
 ## Checking a definition file before running it
 
-Run `env-alias --check <file.yml>` to catch schema errors, invalid variable names, forward `env:`
-references, missing local source files, or missing `keepassxc-cli`/`ansible-vault` binaries without
-prompting or executing `exec:` commands. Run `env-alias --list <file.yml>` to inspect which variables
-a file exports.
+Run `env-alias --check <file.yml>` to catch schema errors, invalid variable names, forward `env:` or
+`template` references, missing/malformed selectors, missing local source files, or missing
+`keepassxc-cli`/`ansible-vault`/`sops` binaries without prompting or executing `exec:` commands. Run
+`env-alias --list <file.yml>` to inspect which variables a file exports.
 
 ## `value_to: <stdout>` fails with a "removed" error
 

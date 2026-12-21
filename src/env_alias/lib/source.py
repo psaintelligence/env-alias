@@ -48,6 +48,30 @@ def _redact(text: str, secrets_map: dict[str, str] | None = None) -> str:
     return redacted
 
 
+def _sanitize_url(url: str) -> str:
+    """Mask userinfo, query strings, and fragments in *url* before logging or error reporting."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return _redact(url)
+
+    netloc = parts.netloc
+    if parts.username is not None or parts.password is not None:
+        hostname = parts.hostname or ""
+        if ":" in hostname and not hostname.startswith("["):
+            hostname = f"[{hostname}]"
+        try:
+            port = parts.port
+        except ValueError:
+            port = None
+        host_port = f"{hostname}:{port}" if port is not None else hostname
+        netloc = f"<redacted>@{host_port}"
+
+    query = "<redacted>" if parts.query else ""
+    fragment = "<redacted>" if parts.fragment else ""
+    return _redact(urllib.parse.urlunsplit((parts.scheme, netloc, parts.path, query, fragment)))
+
+
 def _terminate_timed_out_proc(proc: subprocess.Popen[bytes]) -> None:
     """Kill and reap a timed-out subprocess without blocking on inherited pipes."""
     with contextlib.suppress(OSError):
@@ -111,9 +135,9 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         target = urllib.parse.urljoin(req.full_url, newurl)
         target_lower = target.lower()
         if not target_lower.startswith(("http://", "https://")):
-            raise EnvAliasException(f"Rejected redirect to disallowed scheme: {_redact(target)!r}")
+            raise EnvAliasException(f"Rejected redirect to disallowed scheme: {_sanitize_url(target)!r}")
         if req.full_url.lower().startswith("https://") and target_lower.startswith("http://"):
-            raise EnvAliasException(f"Rejected insecure HTTPS-to-HTTP redirect: {_redact(target)!r}")
+            raise EnvAliasException(f"Rejected insecure HTTPS-to-HTTP redirect: {_sanitize_url(target)!r}")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -148,24 +172,26 @@ def _get_private_vault_dir() -> str:
 class EnvAliasSource:
     @staticmethod
     def local(filename: Path) -> SourcedContent:
-        logger.debug(f"EnvAliasContent.local(filename={str(filename)})")
+        safe_name = _redact(str(filename))
+        logger.debug(f"EnvAliasContent.local(filename={safe_name})")
 
         content_type = _sniff_content_type(str(filename))
 
-        logger.debug(f"EnvAliasContent.local(filename={str(filename)}) > {content_type=}")
+        logger.debug(f"EnvAliasContent.local(filename={safe_name}) > {content_type=}")
 
         filename = Path(os.path.expanduser(filename))
+        safe_name = _redact(str(filename))
         if not os.path.isfile(filename):
-            raise EnvAliasException(f"Unable to locate filename={str(filename)!r}")
+            raise EnvAliasException(f"Unable to locate filename={safe_name!r}")
 
         try:
             with open(filename, encoding="utf-8") as f:
                 content = f.read()
         except (OSError, UnicodeDecodeError) as e:
-            raise EnvAliasException(f"Unable to read filename={str(filename)!r}", detail=e) from e
+            raise EnvAliasException(f"Unable to read filename={safe_name!r}", detail=e) from e
 
         if not content:
-            raise EnvAliasException(f"Empty content received from filename={str(filename)!r}")
+            raise EnvAliasException(f"Empty content received from filename={safe_name!r}")
 
         return SourcedContent(
             source=str(filename), source_method=SourceMethod.LOCAL, content=content, content_type=content_type
@@ -173,12 +199,12 @@ class EnvAliasSource:
 
     @staticmethod
     def remote(url: str) -> SourcedContent:
-        safe_url = _redact(url)
+        safe_url = _sanitize_url(url)
         logger.debug(f"EnvAliasContent.remote(url={safe_url!r})")
 
         def _validate_scheme(u: str) -> None:
             if not u.lower().startswith(("http://", "https://")):
-                raise EnvAliasException(f"Rejected URL with disallowed scheme: {_redact(u)!r}")
+                raise EnvAliasException(f"Rejected URL with disallowed scheme: {_sanitize_url(u)!r}")
 
         _validate_scheme(url)
 
@@ -271,7 +297,9 @@ class EnvAliasSource:
 
     @staticmethod
     def keepass(filename: Path, password: str, selector: str | None) -> SourcedContent:
-        logger.debug(f"EnvAliasSource.keepass(filename={str(filename)}, password=<password>, {selector=})")
+        safe_selector = _redact(selector) if selector is not None else None
+        safe_name = _redact(str(filename))
+        logger.debug(f"EnvAliasSource.keepass(filename={safe_name}, password=<password>, selector={safe_selector!r})")
 
         keepassxc_cli = shutil.which("keepassxc-cli")
         if not keepassxc_cli:
@@ -279,7 +307,7 @@ class EnvAliasSource:
 
         filename = Path(os.path.expanduser(filename))
         if not os.path.isfile(filename):
-            raise EnvAliasException(f"Unable to locate file {str(filename)!r}")
+            raise EnvAliasException(f"Unable to locate file {_redact(str(filename))!r}")
 
         if not selector or ":" not in selector:
             raise EnvAliasException(
@@ -360,7 +388,7 @@ class EnvAliasSource:
 
     @staticmethod
     def ansible_vault(filename: Path, password: str) -> SourcedContent:
-        logger.debug(f"EnvAliasSource.ansible_vault(filename={str(filename)}, password=<password>)")
+        logger.debug(f"EnvAliasSource.ansible_vault(filename={_redact(str(filename))}, password=<password>)")
 
         ansible_vault = shutil.which("ansible-vault")
         if not ansible_vault:
@@ -368,14 +396,14 @@ class EnvAliasSource:
 
         filename = Path(os.path.expanduser(filename))
         if not os.path.isfile(filename):
-            raise EnvAliasException(f"Unable to locate file {str(filename)!r}")
+            raise EnvAliasException(f"Unable to locate file {_redact(str(filename))!r}")
 
-        # Use an ephemeral random path for the scratch helper script and pass
-        # secrets only via the child process's env dict (never mutating
+        # Use an ephemeral random path inside the user-private 0700 vault dir
+        # and pass secrets only via the child process's env dict (never mutating
         # os.environ, and never using shell=True).
         random_envvar = "".join(secrets.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZ") for _ in range(16))
 
-        fd, ephemeral_path = tempfile.mkstemp(prefix="env-alias-vault-")
+        fd, ephemeral_path = tempfile.mkstemp(prefix="env-alias-vault-", dir=_get_private_vault_dir())
         script_content = (
             textwrap.dedent(f"""
             #!/bin/sh
@@ -524,9 +552,18 @@ class EnvAliasSource:
         except OSError as e:
             raise EnvAliasException(f"Unable to create vault password file {vault_password_file!r}", detail=e) from e
         else:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(ansible_vault_password_script)
-            os.chmod(vault_password_file, 0o700)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(ansible_vault_password_script)
+                os.chmod(vault_password_file, 0o700)
+            except OSError as e:
+                with contextlib.suppress(OSError):
+                    os.unlink(vault_password_file)
+                raise EnvAliasException(f"Unable to write vault password file {vault_password_file!r}", detail=e) from e
+            except Exception:
+                with contextlib.suppress(OSError):
+                    os.unlink(vault_password_file)
+                raise
 
         return SourcedContent(
             source=envvar_name,
@@ -538,15 +575,16 @@ class EnvAliasSource:
     @staticmethod
     def sops(filename: Path) -> SourcedContent:
         """Decrypt a SOPS-encrypted file via argv list (no shell=True)."""
-        logger.debug(f"EnvAliasSource.sops(filename={str(filename)})")
+        logger.debug(f"EnvAliasSource.sops(filename={_redact(str(filename))})")
 
         sops_bin = shutil.which("sops")
         if not sops_bin:
             raise EnvAliasException("Unable to locate required binary 'sops', is it installed?")
 
         filename = Path(os.path.expanduser(filename))
+        safe_name = _redact(str(filename))
         if not os.path.isfile(filename):
-            raise EnvAliasException(f"Unable to locate file {str(filename)!r}")
+            raise EnvAliasException(f"Unable to locate file {safe_name!r}")
 
         command = [sops_bin, "--decrypt", "--", str(filename)]
         logger.debug(f"EnvAliasSource.sops(command={_redact(' '.join(command))!r})")
@@ -569,13 +607,13 @@ class EnvAliasSource:
             ) from e
 
         if not content:
-            raise EnvAliasException(f"Empty content received from SOPS file {str(filename)!r}")
+            raise EnvAliasException(f"Empty content received from SOPS file {safe_name!r}")
 
         # Strip common trailing .enc / .sops markers so e.g. secrets.yaml.enc
         # or .env.sops still auto-sniffs its underlying format.
         sniff_name = re.sub(r"\.(enc|sops)$", "", str(filename), flags=re.IGNORECASE)
         content_type = _sniff_content_type(sniff_name)
-        logger.debug(f"EnvAliasSource.sops(filename={str(filename)}) > {content_type=}")
+        logger.debug(f"EnvAliasSource.sops(filename={safe_name}) > {content_type=}")
 
         return SourcedContent(
             source=str(filename),

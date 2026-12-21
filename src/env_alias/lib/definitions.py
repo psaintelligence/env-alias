@@ -55,7 +55,7 @@ class EnvAliasDefinitions:
 
             is_internal_only = "name" in definition_item and definition_item["name"] is None
 
-            if not definition_item.get("name"):
+            if "name" not in definition_item or definition_item["name"] is None:
                 definition_item["name"] = definition_key
 
             if definition_item["name"] in ("none", "None"):

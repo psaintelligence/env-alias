@@ -1,0 +1,21 @@
+release-date = "2026-12-21"
+
+# env-alias 0.10.4 — audit fixes, source caching, glob parity, dotenv/NUL/check hardening, and supply-chain CI
+
+[[entries]]
+id = "a1c4e7b2-5d8f-4e3a-9c6b-2f1a8d7e104a"
+type = "fix"
+description = "Added per-run in-memory caching for repeatable `local`, `remote`, `sops`, and `ansible_vault` sources with `exec` invalidation and `finally:` cleanup; added glob expansion parity to `--generator` and `--run` (failing safely on zero matches in `--run`); fixed dotenv trailing-quote validation, `KEY= # comment`, and leading UTF-8 BOM handling; rejected NUL bytes (`\\x00`) and explicit empty `name: \"\"`; strengthened `--check` offline validation (set self-references, `is not None` password checks, and structured/INI/KeePass/plaintext selector rules)."
+author = "ndejong@psaintelligence.com"
+
+[[entries]]
+id = "b2d5f8c3-6e9a-4f4b-8d7c-3a2b9e8f104b"
+type = "security"
+description = "Added `_sanitize_url()` to mask URL userinfo, query strings, and fragments in logs/errors even when unregistered; redacted filenames and KeePass selectors across `source.py`; moved `ansible_vault()` ephemeral helper scripts into the private `0700` vault directory; added cleanup on initial write failure in `ansible_vault_password_file()`."
+author = "ndejong@psaintelligence.com"
+
+[[entries]]
+id = "c3e6a9d4-7f0b-4a5c-9e8d-4b3c0f9a104c"
+type = "chore"
+description = "Extracted stdlib-only shell quoting helper (`src/env_alias/lib/quoting.py`), added 15 audit regression tests, deduplicated tag triggers in `project-tests.yml` (installing `ansible-core` and `fish` and running `tests/test_wheel_packaging.py -m slow`), upgraded `publish.yml` with `SHA256SUMS.txt`, CycloneDX SBOM, and SLSA/SBOM attestations, and aligned docs and repo-local context."
+author = "ndejong@psaintelligence.com"

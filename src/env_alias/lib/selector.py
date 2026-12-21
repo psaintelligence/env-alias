@@ -122,6 +122,8 @@ class EnvAliasSelector:
     @staticmethod
     def _parse_dotenv(content: str) -> dict[str, str]:
         """Parse a .env file into a flat string mapping without third-party deps."""
+        if content.startswith("\ufeff"):
+            content = content[1:]
         result: dict[str, str] = {}
         for line_no, raw_line in enumerate(content.replace("\r\n", "\n").replace("\r", "\n").split("\n"), start=1):
             stripped = raw_line.strip()
@@ -146,6 +148,11 @@ class EnvAliasSelector:
                 end_idx = val.find("'", 1)
                 if end_idx == -1:
                     raise EnvAliasException(f"Malformed dotenv line {line_no}: unterminated single quote.")
+                trailing = val[end_idx + 1 :].lstrip()
+                if trailing and not trailing.startswith("#"):
+                    raise EnvAliasException(
+                        f"Malformed dotenv line {line_no}: unexpected trailing characters after closing quote."
+                    )
                 result[key] = val[1:end_idx]
             elif val[0] == '"':
                 chars: list[str] = []
@@ -166,7 +173,15 @@ class EnvAliasSelector:
                     i += 1
                 if not closed:
                     raise EnvAliasException(f"Malformed dotenv line {line_no}: unterminated double quote.")
+                trailing = val[i + 1 :].lstrip()
+                if trailing and not trailing.startswith("#"):
+                    raise EnvAliasException(
+                        f"Malformed dotenv line {line_no}: unexpected trailing characters after closing quote."
+                    )
                 result[key] = "".join(chars)
+            elif val.startswith("#") and raw_val != val:
+                # Whitespace separated '=' from a comment (e.g. `KEY= # comment`).
+                result[key] = ""
             else:
                 # Strip inline comment preceded by whitespace (e.g. `FOO=bar # comment`)
                 comment_match = re.search(r"\s+#", val)
