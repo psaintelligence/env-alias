@@ -4,7 +4,7 @@
 [![Python](https://img.shields.io/pypi/pyversions/env-alias.svg)](https://pypi.org/project/env-alias/)
 [![Tests](https://github.com/psaintelligence/env-alias/actions/workflows/project-tests.yml/badge.svg?branch=main)](https://github.com/psaintelligence/env-alias/actions/workflows/project-tests.yml)
 [![Docs](https://github.com/psaintelligence/env-alias/actions/workflows/docs.yml/badge.svg?branch=main)](https://github.com/psaintelligence/env-alias/actions/workflows/docs.yml)
-[![License](https://img.shields.io/github/license/psaintelligence/env-alias.svg)](https://github.com/psaintelligence/env-alias/blob/main/LICENSE)
+[![License](https://img.shields.io/badge/license-BSD--2--Clause-green.svg)](https://github.com/psaintelligence/env-alias/blob/main/LICENSE)
 
 Authored and maintained by **[PSA Intelligence Pte Ltd](https://www.psaintelligence.com)**.
 
